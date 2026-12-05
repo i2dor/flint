@@ -98,6 +98,7 @@ public class SparkController : Controller
     private readonly StablecoinPaymentService _stablecoins;
     private readonly SparkSendPaymentService _sendPayment;
     private readonly SparkLedgerQueryService _ledgerQuery;
+    private readonly ISparkServerSettingsService _serverSettings;
     private readonly IAuthorizationService _authorizationService;
     private readonly ILogger<SparkController> _logger;
 
@@ -118,6 +119,7 @@ public class SparkController : Controller
         StablecoinPaymentService stablecoins,
         SparkSendPaymentService sendPayment,
         SparkLedgerQueryService ledgerQuery,
+        ISparkServerSettingsService serverSettings,
         IAuthorizationService authorizationService,
         ILogger<SparkController> logger)
     {
@@ -137,6 +139,7 @@ public class SparkController : Controller
         _stablecoins = stablecoins;
         _sendPayment = sendPayment;
         _ledgerQuery = ledgerQuery;
+        _serverSettings = serverSettings;
         _authorizationService = authorizationService;
         _logger = logger;
     }
@@ -356,6 +359,16 @@ public class SparkController : Controller
             model.StableBalanceHolding = stable.Balance?.Describe();
         }
 
+        // Server admins get the monitoring-alert settings form (collector URL, shared secret, store to site map),
+        // gated the same way as the storage-directory row. Only where stablecoins are available, since the alerts
+        // it configures are for stablecoin conversions.
+        if (model.StablecoinsAvailable && User.IsInRole(Roles.ServerAdmin))
+        {
+            var serverSettings = await _serverSettings.GetAsync(cancellationToken).ConfigureAwait(false);
+            var stores = await _serverSettings.ListStoresAsync(cancellationToken).ConfigureAwait(false);
+            model.SecuritySettings = SparkSecuritySettingsViewModel.From(serverSettings, stores);
+        }
+
         return View(model);
     }
 
@@ -520,6 +533,40 @@ public class SparkController : Controller
             TempData[WellKnownTempData.ErrorMessage] =
                 "Could not send the test alert. Set the collector URL and secret in the plugin's server settings first.";
 
+        return RedirectToAction(nameof(Status), new { storeId });
+    }
+
+    /// <summary>
+    /// Saves the server-level monitoring-alert settings (collector URL, shared secret, store to site map). The
+    /// secret is write-only: a blank input keeps the stored value, and the stored value is never rendered back.
+    /// </summary>
+    /// <remarks>
+    /// Server administrators only, on top of store access - the collector URL and the shared secret are a
+    /// server-wide instruction, exactly like the exit-explorer override. The secret is never logged: it only ever
+    /// reaches BTCPay's settings store through <see cref="ISparkServerSettingsService"/>.
+    /// </remarks>
+    [HttpPost("status/security-settings")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyServerSettings)]
+    public async Task<IActionResult> SaveSecuritySettings(
+        [FromRoute] string storeId,
+        SparkSecuritySettingsViewModel model,
+        CancellationToken cancellationToken)
+    {
+        if (!ResolveStore(storeId, out var store))
+            return NotFound();
+
+        storeId = store.Id;
+
+        var settings = await _serverSettings.GetAsync(cancellationToken).ConfigureAwait(false);
+        if (!model.TryApply(settings, out var error))
+        {
+            TempData[WellKnownTempData.ErrorMessage] = error;
+            return RedirectToAction(nameof(Status), new { storeId });
+        }
+
+        await _serverSettings.SaveAsync(settings, cancellationToken).ConfigureAwait(false);
+        TempData[WellKnownTempData.SuccessMessage] = "Monitoring alert settings saved.";
         return RedirectToAction(nameof(Status), new { storeId });
     }
 

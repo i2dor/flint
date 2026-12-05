@@ -100,4 +100,14 @@ public class SparkStatusViewModel
 
     /// <summary>Whether checkout offers USDC and USDT: either payment method configured and not switched off.</summary>
     public bool StablecoinsEnabled { get; set; }
+
+    /// <summary>
+    /// The server-admin monitoring-alert settings form, or null for anyone who is not a server admin.
+    /// </summary>
+    /// <remarks>
+    /// Populated only for a server admin (like <see cref="StorageDirectory"/>), and only where stablecoins are
+    /// available, since the alerts it configures are for stablecoin conversions. The view renders the form only
+    /// when this is present, so a store manager never sees the collector URL or the server's store list.
+    /// </remarks>
+    public SparkSecuritySettingsViewModel? SecuritySettings { get; set; }
 }

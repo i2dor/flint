@@ -228,6 +228,62 @@
                     @(Model.StablecoinsEnabled ? "Turn off USDC and USDT" : "Accept USDC and USDT")
                 </button>
             </form>
+            @if (Model.SecuritySettings is { } sec)
+            {
+                @*
+                    Server-admin only: the collector URL, the shared secret and the store-to-site map the conversion
+                    alerts use. The secret is write-only - the saved value is never rendered, only whether one is set
+                    and a short fingerprint; blank on save keeps it.
+                *@
+                <form method="post" asp-action="SaveSecuritySettings" asp-route-storeId="@Model.StoreId"
+                      permission="@Policies.CanModifyServerSettings" id="SparkSecuritySettingsForm" class="mt-3 border-top pt-3">
+                    <h5>Monitoring alerts (server admin)</h5>
+                    <div class="form-group">
+                        <label class="form-label" for="CollectorUrl">Collector URL</label>
+                        <input type="url" class="form-control" id="CollectorUrl" name="CollectorUrl"
+                               value="@sec.CollectorUrl" placeholder="https://..." />
+                        <div class="form-text">Base URL only, https. The path is added automatically. Blank disables alerting.</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="SecurityEventSecret">Security event secret</label>
+                        <input type="password" class="form-control" id="SecurityEventSecret" name="SecurityEventSecret"
+                               autocomplete="new-password"
+                               placeholder="@(sec.SecretConfigured ? "set - leave blank to keep" : "not set")" />
+                        <div class="form-text">
+                            @if (sec.SecretConfigured)
+                            {
+                                <span>Set (fingerprint <code>@sec.SecretFingerprint</code>). Leave blank to keep it.</span>
+                            }
+                            else
+                            {
+                                <span>Not set.</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Site map (store &rarr; site)</label>
+                        @for (var i = 0; i < sec.SiteMap.Count; i++)
+                        {
+                            <div class="d-flex align-items-center gap-2 mb-1">
+                                <input type="hidden" name="SiteMap[@i].StoreId" value="@sec.SiteMap[i].StoreId" />
+                                <span class="text-truncate" style="min-width: 12rem;">@sec.SiteMap[i].StoreName</span>
+                                <select name="SiteMap[@i].Slug" class="form-select form-select-sm" style="max-width: 14rem;" aria-label="Site slug">
+                                    <option value="">(unmapped)</option>
+                                    @foreach (var slug in SparkSecuritySettingsViewModel.AllowedSlugs)
+                                    {
+                                        <option value="@slug" selected="@(sec.SiteMap[i].Slug == slug)">@slug</option>
+                                    }
+                                </select>
+                            </div>
+                        }
+                        @if (sec.SiteMap.Count == 0)
+                        {
+                            <div class="form-text">No stores on this server yet.</div>
+                        }
+                    </div>
+                    <button type="submit" class="btn btn-secondary" id="SparkSecuritySettingsSave">Save monitoring settings</button>
+                </form>
+            }
             @*
                 Sends a signed test event to the monitoring collector so an operator can confirm the secret and the
                 Telegram relay without waiting for a failed conversion. The collector URL and secret are server-level.

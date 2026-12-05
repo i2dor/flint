@@ -346,6 +346,10 @@ public class SparkPlugin : BaseBTCPayServerPlugin
         // nothing on purpose — see the class remarks, and the Func<T> note above.
         services.AddSingleton<ISwaggerProvider, SparkSwaggerProvider>();
 
+        // Server-level settings (collector URL, alert secret, store->site map), read and written through BTCPay's
+        // own settings store and surfaced on the status page's server-admin form.
+        services.AddSingleton<ISparkServerSettingsService, SparkServerSettingsService>();
+
         // Durable invoice/sweep storage in the plugin's own Postgres schema.
         services.AddSingleton<SparkPluginDbContextFactory>();
         services.AddSingleton<IInvoiceRecordStore, EfInvoiceRecordStore>();
