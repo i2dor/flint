@@ -100,6 +100,23 @@
                 <span class="ms-2">Getting a quote…</span>
             </div>
 
+            @* Return address, collected after the network is chosen and before a deposit address is generated: it is
+               handed to the conversion service with the quote. Required on the chains an exchange send cannot be
+               unwound on (Tron, BNB Chain), optional elsewhere. The payer continues from here to get the address. *@
+            <div v-else-if="needRefund" class="mb-3" id="FlintStablecoinRefund">
+                <label class="form-label" for="FlintStablecoinRefundInput">Return address<span v-if="!requiresRefund"> (optional)</span></label>
+                <input type="text" class="form-control" id="FlintStablecoinRefundInput"
+                       v-model="refundAddress" autocomplete="off" spellcheck="false"
+                       :placeholder="'Your ' + asset + ' address on ' + chosenName" />
+                <p class="text-secondary small mt-2 mb-2" id="FlintStablecoinRefundHelp">
+                    Your own wallet, or your personal exchange deposit address, on the same network ({{ chosenName }}).
+                    <template v-if="requiresRefund"><strong>Required on {{ chosenName }}:</strong> if the conversion cannot be completed, your {{ asset }} is returned to this address.</template>
+                </p>
+                <div v-if="error" class="alert alert-danger py-2 small mb-2" role="alert" id="FlintStablecoinRefundError">{{ error }}</div>
+                <button type="button" class="btn btn-primary w-100" id="FlintStablecoinRefundContinue"
+                        :disabled="requiresRefund && !refundAddress.trim()" v-on:click="submitRefund">Continue</button>
+            </div>
+
             <div v-else-if="error && !picking" class="alert alert-danger" role="alert" id="FlintStablecoinError">{{ error }}</div>
 
             <template v-else-if="quote && !picking">
@@ -139,8 +156,13 @@
                     </div>
                 </div>
                 <p class="text-secondary small mt-3 mb-2" id="FlintStablecoinInstructions">
-                    Send exactly this amount of {{ asset }} on {{ quote.chainName }}, in one transaction. Any other
-                    token or network sent here is lost.
+                    Send exactly this amount of {{ asset }} on {{ quote.chainName }}, in one transaction.
+                    Send only {{ asset }} on {{ quote.chainName }}. Any other token, including the network's own coin
+                    (for example SOL, ETH, TRX or BNB), or any other network will not be recognized and may be lost.
+                </p>
+                <p v-if="!expired" class="text-secondary small mb-2" id="FlintStablecoinPriceLock">
+                    The price is locked while the timer is running. The address stays valid after that, but a late
+                    payment is repriced at the current rate and may no longer cover your order.
                 </p>
                 <details v-if="quote.contract" class="text-secondary small mb-2" id="FlintStablecoinMore">
                     <summary>More details</summary>
@@ -151,9 +173,9 @@
                     <p class="font-monospace text-break mb-0" id="FlintStablecoinContract">{{ quote.contract }}</p>
                 </details>
                 <p v-if="expired" class="text-warning small mb-2" id="FlintStablecoinExpired">
-                    This address is no longer offered.
-                    <button type="button" class="btn btn-link btn-sm p-0 align-baseline" v-on:click="requestQuote">Get a fresh one</button>
-                    before you send.
+                    The quoted price has expired. If you have already sent the payment, it will be repriced at the
+                    current rate. If it no longer covers your order, contact us with your transaction ID.
+                    <button type="button" class="btn btn-link btn-sm p-0 align-baseline" v-on:click="requestQuote">Get a fresh price</button>
                 </p>
                 <p class="text-secondary small mb-0">
                     It can take a few minutes after you send for the payment to show here.
@@ -184,6 +206,7 @@
     (function () {
         const networkIcons = @Safe.Json(networkIcons);
         const tokenIcons = @Safe.Json(tokenIcons);
+        const refundRequiredChains = @Safe.Json(StablecoinRefundAddress.RequiredChains);
 
             Vue.component(@Safe.Json(StablecoinCheckoutModelExtension.CheckoutBodyComponentName), {
                 props: ['model', 'nfcSupported', 'nfcScanning', 'nfcErrorMessage', 'nfcWarningMessage'],
@@ -194,6 +217,8 @@
                 data () {
                     return {
                         chain: '',
+                        // The payer's return address for this network, collected before the deposit address is shown.
+                        refundAddress: '',
                         // True while the payer is choosing again after a network was already picked.
                         choosing: false,
                         loading: false,
@@ -221,6 +246,13 @@
                     },
                     picking () {
                         return this.choosing || !this.chain;
+                    },
+                    requiresRefund () {
+                        return !!this.chain && refundRequiredChains.indexOf(String(this.chain).toLowerCase()) !== -1;
+                    },
+                    // A network is chosen but no quote is shown yet: collect the return address before asking for one.
+                    needRefund () {
+                        return !this.picking && !this.quote && !this.withdrawn;
                     },
                     chosenName () {
                         const network = this.networks.find(n => n.chain === this.chain);
@@ -296,6 +328,12 @@
                     pick (chain) {
                         this.chain = chain;
                         this.choosing = false;
+                        // A new network starts a fresh return address and clears any earlier error; the payer
+                        // continues from the return-address step (see needRefund), not straight to a quote.
+                        this.refundAddress = '';
+                        this.error = null;
+                    },
+                    submitRefund () {
                         this.requestQuote();
                     },
                     async requestQuote () {
@@ -307,7 +345,7 @@
                             const response = await fetch(this.data.quoteUrl, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                                body: new URLSearchParams({ chain: this.chain })
+                                body: new URLSearchParams({ chain: this.chain, refundAddress: this.refundAddress })
                             });
                             const body = await response.json().catch(() => ({}));
                             if (response.ok && body.quote) {
