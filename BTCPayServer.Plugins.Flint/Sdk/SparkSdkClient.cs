@@ -950,7 +950,7 @@ public sealed class SparkSdkClient : ISparkSdkClient
                     maxSlippageBps: maxSlippageBps,
                     targetOverpayBps: null,
                     // The payer's return address (null where not collected). The provider returns a deposit it cannot
-                    // deliver to it; required for exchange-origin sends. Added at receive in Spark SDK 0.29.0.
+                    // deliver to it; required for exchange-origin sends. Added at receive in Spark SDK 0.28.6.
                     refundAddress: refundAddress)))
             .ConfigureAwait(false);
 

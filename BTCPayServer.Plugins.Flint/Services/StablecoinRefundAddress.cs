@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using NBitcoin.DataEncoders;
 
 namespace BTCPayServer.Plugins.Flint.Services;
 
@@ -35,10 +36,28 @@ public static class StablecoinRefundAddress
     /// </summary>
     public static readonly IReadOnlyList<string> RequiredChains = new[] { "bsc", "tron" };
 
-    private const string NotValidOnNetwork = "That return address is not a valid address on this network.";
-
     private static readonly Regex TronAddress = new("^T[1-9A-HJ-NP-Za-km-z]{33}$", RegexOptions.CultureInvariant);
-    private static readonly Regex Base58 = new("^[1-9A-HJ-NP-Za-km-z]{32,44}$", RegexOptions.CultureInvariant);
+
+    /// <summary>One clear message for the payer, naming the network and nothing technical.</summary>
+    private static string NotValid(string? chain) =>
+        $"This is not a valid {StablecoinPayments.ChainName(chain ?? string.Empty)} address.";
+
+    /// <summary>
+    /// A Solana address is the base58 encoding of a 32-byte public key - validated by decoding to exactly 32 bytes,
+    /// not by a character-count range (a valid address is 32 to 44 characters, so a length rule both over- and
+    /// under-admits).
+    /// </summary>
+    private static bool IsSolanaAddress(string value)
+    {
+        try
+        {
+            return Encoders.Base58.DecodeData(value).Length == 32;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Whether a return address is mandatory on <paramref name="chain"/>.</summary>
     public static bool IsRequiredFor(string? chain) =>
@@ -75,34 +94,37 @@ public static class StablecoinRefundAddress
         string candidate;
         if (StablecoinPayments.Same(chain, "solana"))
         {
-            if (!Base58.IsMatch(trimmed)) { error = NotValidOnNetwork; return false; }
+            if (!IsSolanaAddress(trimmed)) { error = NotValid(chain); return false; }
             candidate = trimmed;
         }
         else if (StablecoinPayments.Same(chain, "tron"))
         {
-            if (!TronAddress.IsMatch(trimmed)) { error = NotValidOnNetwork; return false; }
+            if (!TronAddress.IsMatch(trimmed)) { error = NotValid(chain); return false; }
             candidate = trimmed;
         }
         else
         {
             // Every other offered chain is EVM. Reuse the EIP-55 checksum guard the send path uses, so a return
             // address with a transposed digit is refused rather than quietly sending a failed refund to nobody.
-            if (!SweepDestinationResolver.TryParseEvm(trimmed, out var evm, out var evmError))
+            if (!SweepDestinationResolver.TryParseEvm(trimmed, out var evm, out _))
             {
-                error = "That return address is not a valid address on this network: " + evmError;
+                error = NotValid(chain);
                 return false;
             }
             candidate = evm!;
         }
 
+        // The token contract and the deposit address are both well-formed addresses on the chain, so they pass the
+        // shape check above; rejected here, they still get the same one clear message rather than leaking what we
+        // matched them against.
         if (!string.IsNullOrEmpty(contractAddress) && string.Equals(candidate, contractAddress, StringComparison.OrdinalIgnoreCase))
         {
-            error = "That is the token contract address, not a wallet address. Enter your own wallet or exchange deposit address.";
+            error = NotValid(chain);
             return false;
         }
         if (!string.IsNullOrEmpty(depositAddress) && string.Equals(candidate, depositAddress, StringComparison.OrdinalIgnoreCase))
         {
-            error = "That is the payment address shown on this page, not a return address. Enter your own wallet or exchange deposit address.";
+            error = NotValid(chain);
             return false;
         }
 

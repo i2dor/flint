@@ -21,6 +21,8 @@ public class StablecoinRefundAddressTests
     [InlineData("bsc", "0x742d35Cc6634C0532925a3b844Bc454e4438f44e")]
     [InlineData("tron", "T999999999999999999999999999999999")]
     [InlineData("solana", "So11111111111111111111111111111111111111112")]
+    [InlineData("solana", "11111111111111111111111111111111")]                // System Program: 32 base58 chars, decodes to 32 bytes
+    [InlineData("solana", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")]     // USDC mint: 44 base58 chars, decodes to 32 bytes
     public void A_valid_address_for_the_chain_is_accepted(string chain, string address)
     {
         Assert.True(
@@ -54,12 +56,15 @@ public class StablecoinRefundAddressTests
     [InlineData("ethereum", "0x123")]                                        // too short for an EVM address
     [InlineData("tron", "0x742d35Cc6634C0532925a3b844Bc454e4438f44e")]       // an EVM address on Tron
     [InlineData("solana", "0OIl")]                                           // not base58, and too short
+    [InlineData("solana", "111111111111111111111111111111111")]             // valid base58 but decodes to 33 bytes, not 32
     [InlineData("bsc", "notanaddress")]
     public void A_malformed_address_is_refused_with_a_reason(string chain, string address)
     {
         Assert.False(StablecoinRefundAddress.TryNormalize(chain, address, null, null, out var normalized, out var error));
         Assert.Null(normalized);
-        Assert.False(string.IsNullOrEmpty(error));
+        // One clean per-network message for the payer, with no technical details.
+        Assert.StartsWith("This is not a valid ", error);
+        Assert.EndsWith(" address.", error);
     }
 
     [Fact]
@@ -70,7 +75,7 @@ public class StablecoinRefundAddressTests
         Assert.False(
             StablecoinRefundAddress.TryNormalize("ethereum", contract, contract, null, out var normalized, out var error));
         Assert.Null(normalized);
-        Assert.Contains("contract", error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not a valid", error!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -80,7 +85,7 @@ public class StablecoinRefundAddressTests
         Assert.False(
             StablecoinRefundAddress.TryNormalize("ethereum", deposit, null, deposit, out var normalized, out var error));
         Assert.Null(normalized);
-        Assert.Contains("payment address", error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not a valid", error!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

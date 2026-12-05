@@ -81,6 +81,13 @@ public class StablecoinQuote
     /// </summary>
     public string? LastAlertedStatus { get; set; }
 
+    /// <summary>
+    /// The conversion status whose alert the collector has acknowledged (2xx). Set only after a successful send and
+    /// separate from <see cref="LastAlertedStatus"/>, so a collector that is down when the status first changes is
+    /// retried on later polls without re-writing the invoice log or note. Null until the first acknowledged send.
+    /// </summary>
+    public string? LastSentStatus { get; set; }
+
     /// <summary>The provider's refund transaction, recorded once a failed conversion has been returned to the payer.</summary>
     public string? RefundTxHash { get; set; }
 

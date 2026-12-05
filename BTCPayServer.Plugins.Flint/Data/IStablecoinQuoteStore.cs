@@ -76,6 +76,15 @@ public interface IStablecoinQuoteStore
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Records that the collector acknowledged the alert for <paramref name="status"/> (a 2xx), so later polls stop
+    /// retrying its send. Separate from the last-alerted status, which only tracks the once-written invoice log.
+    /// </summary>
+    Task MarkConversionSentAsync(
+        string quoteId,
+        string status,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Settled quotes whose BTCPay credit has not landed yet, settled at or after <paramref name="settledFrom"/>,
     /// oldest first.
     /// </summary>

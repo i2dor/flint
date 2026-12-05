@@ -393,7 +393,7 @@ public interface ISparkSdkClient : IDisposable
     /// </param>
     /// <param name="refundAddress">
     /// The payer's address on the route's chain, handed to the provider so a deposit it cannot deliver is returned
-    /// there. Required when the payer sends from an exchange (Spark SDK 0.29.0 field <c>refundAddress</c>); null
+    /// there. Required when the payer sends from an exchange (Spark SDK 0.28.6 field <c>refundAddress</c>); null
     /// elsewhere.
     /// </param>
     /// <remarks>

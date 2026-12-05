@@ -486,8 +486,14 @@ public class SparkController : Controller
         return RedirectToAction(nameof(Status), new { storeId });
     }
 
+    private static readonly object TestAlertGate = new();
+    private static DateTimeOffset _lastTestAlertAt = DateTimeOffset.MinValue;
+
+    // The test alert is a server-level operation (it exercises the server's collector secret), so it needs the
+    // server-settings permission, not just store access - matching how the exit-explorer server setting is guarded.
     [HttpPost("status/test-alert")]
     [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyServerSettings)]
     public async Task<IActionResult> StablecoinTestAlert(
         [FromRoute] string storeId,
         CancellationToken cancellationToken)
@@ -496,6 +502,17 @@ public class SparkController : Controller
             return NotFound();
 
         storeId = store.Id;
+
+        lock (TestAlertGate)
+        {
+            // A plain per-process throttle: a manual check, not a flood. At most one test alert every 30 seconds.
+            if (DateTimeOffset.UtcNow - _lastTestAlertAt < TimeSpan.FromSeconds(30))
+            {
+                TempData[WellKnownTempData.ErrorMessage] = "Please wait 30 seconds between test alerts.";
+                return RedirectToAction(nameof(Status), new { storeId });
+            }
+            _lastTestAlertAt = DateTimeOffset.UtcNow;
+        }
 
         if (await _stablecoins.SendConversionTestAlertAsync(storeId, cancellationToken).ConfigureAwait(false))
             TempData[WellKnownTempData.SuccessMessage] = "Test alert sent. Check the monitoring Telegram.";

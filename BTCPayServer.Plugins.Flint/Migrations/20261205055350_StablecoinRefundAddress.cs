@@ -30,6 +30,13 @@ namespace BTCPayServer.Plugins.Flint.Migrations
                 table: "StablecoinQuotes",
                 type: "text",
                 nullable: true);
+
+            migrationBuilder.AddColumn<string>(
+                name: "LastSentStatus",
+                schema: "BTCPayServer.Plugins.Flint",
+                table: "StablecoinQuotes",
+                type: "text",
+                nullable: true);
         }
 
         /// <inheritdoc />
@@ -47,6 +54,11 @@ namespace BTCPayServer.Plugins.Flint.Migrations
 
             migrationBuilder.DropColumn(
                 name: "RefundTxHash",
+                schema: "BTCPayServer.Plugins.Flint",
+                table: "StablecoinQuotes");
+
+            migrationBuilder.DropColumn(
+                name: "LastSentStatus",
                 schema: "BTCPayServer.Plugins.Flint",
                 table: "StablecoinQuotes");
         }

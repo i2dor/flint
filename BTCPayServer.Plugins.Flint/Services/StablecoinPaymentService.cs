@@ -479,7 +479,7 @@ public sealed class StablecoinPaymentService
 
         // The payer's return address, collected before any deposit address is shown. Required on the chains an
         // exchange send cannot be unwound on (Tron, BNB Chain), optional elsewhere; validated against the route so
-        // the token contract and a malformed address are refused. Passed to the provider at receive (SDK 0.29.0
+        // the token contract and a malformed address are refused. Passed to the provider at receive (SDK 0.28.6
         // refundAddress), which returns an undeliverable deposit to it, and stored on the quote for the failure path.
         if (!StablecoinRefundAddress.TryNormalize(network.Chain, refundAddress, route.ContractAddress, null, out var refund, out var refundError))
             return StablecoinQuoteResult.Refused(refundError!);

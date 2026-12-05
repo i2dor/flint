@@ -69,26 +69,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             return;
 
         var status = conversion.Status.ToString();
-        // Fast path: skip a write when the row already shows this status. The store's compare-and-set below is the
-        // authority that makes the alert fire once per transition, even when two polling passes race.
-        if (string.Equals(quote.LastAlertedStatus, status, StringComparison.Ordinal))
-            return;
-
         var refundTx = conversion.Status is SparkConversionStatus.Refunded ? conversion.RefundTxHash : null;
-
-        bool isTransition;
-        try
-        {
-            isTransition = await _quotes.TryMarkConversionAlertedAsync(quote.Id, status, refundTx, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Store {StoreId}: could not record conversion status {Status} for quote {QuoteId}", storeId, status, quote.Id);
-            return;
-        }
-
-        if (!isTransition)
-            return;
 
         var detail = StablecoinConversionAlert.Detail(
             conversion.Status,
@@ -101,18 +82,34 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             refundTx,
             conversion.ExternalTxHash);
 
-        // History first, best effort: the invoice log keeps the record even if the collector is unreachable.
-        await SafeLogAsync(quote.InvoiceId, InvoiceLine(status, detail), cancellationToken).ConfigureAwait(false);
-        if (conversion.Status is SparkConversionStatus.Refunded)
-            await SafeLogAsync(quote.InvoiceId, StablecoinConversionAlert.RefundNote(refundTx), cancellationToken).ConfigureAwait(false);
+        // Step 1 - record the transition once. The compare-and-set makes exactly one polling pass the transition, so
+        // the invoice log and the refund note are each written a single time, even if two passes race.
+        if (!string.Equals(quote.LastAlertedStatus, status, StringComparison.Ordinal))
+        {
+            bool firstObservation;
+            try
+            {
+                firstObservation = await _quotes.TryMarkConversionAlertedAsync(quote.Id, status, refundTx, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Store {StoreId}: could not record conversion status {Status} for quote {QuoteId}", storeId, status, quote.Id);
+                firstObservation = false;
+            }
 
-        await SafeSendAsync(
-            storeId,
-            StablecoinConversionAlert.TypeFor(conversion.Status),
-            StablecoinConversionAlert.SeverityFor(conversion.Status),
-            StablecoinConversionAlert.Dedup(quote.Id, status),
-            detail,
-            cancellationToken).ConfigureAwait(false);
+            if (firstObservation)
+            {
+                await SafeLogAsync(quote.InvoiceId, InvoiceLine(status, detail), cancellationToken).ConfigureAwait(false);
+                if (conversion.Status is SparkConversionStatus.Refunded)
+                    await SafeLogAsync(quote.InvoiceId, StablecoinConversionAlert.RefundNote(refundTx), cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // Step 2 - deliver to the collector, retried on later polls until it acknowledges (2xx). A collector that was
+        // down when the status changed keeps its invoice-log record and gets its Telegram copy on a later pass; the
+        // collector dedups, so a retry is not a duplicate. LastSentStatus is advanced only on a 2xx.
+        if (!string.Equals(quote.LastSentStatus, status, StringComparison.Ordinal))
+            await SafeSendAsync(storeId, quote.Id, status, conversion.Status, detail, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> SendTestAlertAsync(string storeId, CancellationToken cancellationToken = default)
@@ -161,7 +158,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         }
     }
 
-    private async Task SafeSendAsync(string storeId, string type, string severity, string dedup, IReadOnlyDictionary<string, string> detail, CancellationToken cancellationToken)
+    private async Task SafeSendAsync(string storeId, string quoteId, string status, SparkConversionStatus conversionStatus, IReadOnlyDictionary<string, string> detail, CancellationToken cancellationToken)
     {
         var settings = await SafeSettingsAsync(cancellationToken).ConfigureAwait(false);
         if (settings is null)
@@ -172,11 +169,20 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
 
         try
         {
-            await PostAsync(settings, type, severity, dedup, SiteFor(settings, storeId), detail, cancellationToken).ConfigureAwait(false);
+            await PostAsync(
+                settings,
+                StablecoinConversionAlert.TypeFor(conversionStatus),
+                StablecoinConversionAlert.SeverityFor(conversionStatus),
+                StablecoinConversionAlert.Dedup(quoteId, status),
+                SiteFor(settings, storeId),
+                detail,
+                cancellationToken).ConfigureAwait(false);
+            // Only reached after a 2xx (PostAsync throws otherwise): record it sent so later polls stop retrying.
+            await _quotes.MarkConversionSentAsync(quoteId, status, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Store {StoreId}: the stablecoin alert to the collector failed (the invoice log still has it)", storeId);
+            _logger.LogWarning(ex, "Store {StoreId}: the stablecoin alert to the collector failed (the invoice log has it; retrying on the next poll)", storeId);
         }
     }
 

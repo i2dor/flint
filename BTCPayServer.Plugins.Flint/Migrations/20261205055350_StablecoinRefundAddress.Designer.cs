@@ -318,6 +318,9 @@ namespace BTCPayServer.Plugins.Flint.Migrations
                     b.Property<string>("LastAlertedStatus")
                         .HasColumnType("text");
 
+                    b.Property<string>("LastSentStatus")
+                        .HasColumnType("text");
+
                     b.Property<string>("RefundAddress")
                         .HasColumnType("text");
 

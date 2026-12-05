@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,6 +77,26 @@ public class StablecoinConversionReporterTests
         return services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
     }
 
+    /// <summary>Returns 500 for the first <see cref="FailFirst"/> calls, then 200, counting every call.</summary>
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        public int FailFirst { get; init; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var n = ++Calls;
+            return Task.FromResult(new HttpResponseMessage(n <= FailFirst ? HttpStatusCode.InternalServerError : HttpStatusCode.OK));
+        }
+    }
+
+    private static IHttpClientFactory HttpWith(HttpMessageHandler handler)
+    {
+        var services = new ServiceCollection();
+        services.AddHttpClient(StablecoinConversionReporter.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => handler);
+        return services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
+    }
+
     [Fact]
     public async Task It_alerts_once_per_transition_and_the_refund_names_the_tx()
     {
@@ -133,5 +154,32 @@ public class StablecoinConversionReporterTests
             new InMemoryStablecoinQuoteStore(), new FakeStablecoinInvoiceGateway(), new SparkServerSettings(), UnusedHttp());
 
         Assert.False(await reporter.SendTestAlertAsync(StoreId));
+    }
+
+    [Fact]
+    public async Task A_collector_down_at_first_sends_on_a_later_poll_without_a_duplicate_log()
+    {
+        var quotes = new InMemoryStablecoinQuoteStore();
+        var invoices = new FakeStablecoinInvoiceGateway();
+        var quote = NewQuote();
+        await quotes.AddAsync(quote);
+        var settings = new SparkServerSettings
+        {
+            SecurityCollectorUrl = "http://collector.invalid",
+            SecurityEventSecret = new string('a', 64)
+        };
+        var handler = new CountingHandler { FailFirst = 1 };
+        var reporter = Reporter(quotes, invoices, settings, HttpWith(handler));
+
+        // Poll 1: the invoice log is written, the collector POST gets a 500, LastSentStatus stays unset.
+        await reporter.ObserveAsync(StoreId, quote, Conversion(SparkConversionStatus.Failed));
+        // Poll 2: a fresh read of the quote (as the settlement path does each poll); the collector now answers 2xx.
+        var afterFirst = (await quotes.ListForInvoiceAsync("inv1")).Single();
+        await reporter.ObserveAsync(StoreId, afterFirst, Conversion(SparkConversionStatus.Failed));
+
+        Assert.Equal(2, handler.Calls);   // the send was retried on the second poll
+        Assert.Single(invoices.Logs);     // the invoice log was written once, not duplicated by the retry
+        var settled = (await quotes.ListForInvoiceAsync("inv1")).Single();
+        Assert.Equal("Failed", settled.LastSentStatus);   // advanced only once the collector acknowledged
     }
 }

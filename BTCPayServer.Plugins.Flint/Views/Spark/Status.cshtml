@@ -233,9 +233,9 @@
                 Telegram relay without waiting for a failed conversion. The collector URL and secret are server-level.
             *@
             <form method="post" asp-action="StablecoinTestAlert" asp-route-storeId="@Model.StoreId"
-                  permission="@Policies.CanModifyStoreSettings" id="SparkStablecoinTestAlertForm" class="mt-2">
-                <button type="submit" class="btn btn-link p-0 align-baseline" id="SparkStablecoinTestAlert">Send a test monitoring alert</button>
-                <span class="text-secondary small"> - checks the collector secret and Telegram without a failed conversion.</span>
+                  permission="@Policies.CanModifyServerSettings" id="SparkStablecoinTestAlertForm" class="mt-2">
+                <button type="submit" class="btn btn-link p-0 align-baseline" id="SparkStablecoinTestAlert">Send a test monitoring alert (server admin)</button>
+                <span class="text-secondary small"> - checks the server collector secret and Telegram without a failed conversion.</span>
             </form>
         }
 

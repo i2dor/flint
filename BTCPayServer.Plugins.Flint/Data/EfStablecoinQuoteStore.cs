@@ -164,6 +164,17 @@ public class EfStablecoinQuoteStore : IStablecoinQuoteStore
         return updated == 1;
     }
 
+    public async Task MarkConversionSentAsync(string quoteId, string status, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(quoteId);
+        ArgumentException.ThrowIfNullOrEmpty(status);
+
+        await using var context = _contextFactory.CreateContext();
+        await context.StablecoinQuotes
+            .Where(q => q.Id == quoteId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(q => q.LastSentStatus, status), cancellationToken);
+    }
+
     public async Task<IReadOnlyList<StablecoinQuote>> ListUncreditedAsync(
         string storeId,
         DateTimeOffset settledFrom,

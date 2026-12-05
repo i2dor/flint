@@ -146,6 +146,17 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         }
     }
 
+    public Task MarkConversionSentAsync(string quoteId, string status, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            var quote = Quotes.FirstOrDefault(q => q.Id == quoteId);
+            if (quote is not null)
+                quote.LastSentStatus = status;
+            return Task.CompletedTask;
+        }
+    }
+
     public Task<IReadOnlyList<StablecoinQuote>> ListUncreditedAsync(
         string storeId,
         DateTimeOffset settledFrom,
@@ -215,6 +226,7 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         PaymentRequest = quote.PaymentRequest,
         RefundAddress = quote.RefundAddress,
         LastAlertedStatus = quote.LastAlertedStatus,
+        LastSentStatus = quote.LastSentStatus,
         RefundTxHash = quote.RefundTxHash,
         DueAmount = quote.DueAmount,
         FeeAmount = quote.FeeAmount,
