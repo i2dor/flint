@@ -456,6 +456,16 @@ public class SparkPlugin : BaseBTCPayServerPlugin
         services.AddSingleton<StablecoinRouteCache>();
         services.AddSingleton<IStablecoinInvoiceGateway, BTCPayStablecoinInvoiceGateway>();
         services.AddSingleton<IStablecoinStoreConfig, BTCPayStablecoinStoreConfig>();
+        // Fire-and-forget alerting of failed/refunding/refunded conversions. A short timeout keeps a slow collector
+        // off the polling path; the reporter swallows every send fault so settlement is never affected.
+        services.AddHttpClient(StablecoinConversionReporter.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5));
+        services.AddSingleton<IStablecoinConversionReporter>(provider => new StablecoinConversionReporter(
+            _ => provider.GetRequiredService<BTCPayServer.Services.SettingsRepository>().GetSettingAsync<SparkServerSettings>(),
+            provider.GetRequiredService<IHttpClientFactory>(),
+            provider.GetRequiredService<IStablecoinInvoiceGateway>(),
+            provider.GetRequiredService<IStablecoinQuoteStore>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<ILogger<StablecoinConversionReporter>>()));
         services.AddSingleton(provider =>
         {
             // Mainnet only, resolved once for the reason Stable Balance's is: the chain is fixed for the life of
@@ -471,7 +481,8 @@ public class SparkPlugin : BaseBTCPayServerPlugin
                 provider.GetRequiredService<ISparkLedgerStore>(),
                 provider.GetRequiredService<TimeProvider>(),
                 SparkNetworks.ToNBitcoinNetwork(networkProvider.NetworkType) == Network.Main,
-                provider.GetRequiredService<ILogger<StablecoinPaymentService>>());
+                provider.GetRequiredService<ILogger<StablecoinPaymentService>>(),
+                provider.GetRequiredService<IStablecoinConversionReporter>());
         });
         services.TryAddSingleton<Func<StablecoinPaymentService>>(provider =>
             provider.GetRequiredService<StablecoinPaymentService>);

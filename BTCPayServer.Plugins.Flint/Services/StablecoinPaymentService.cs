@@ -133,6 +133,7 @@ public sealed class StablecoinPaymentService
     private readonly ISparkLedgerStore _ledger;
     private readonly TimeProvider _time;
     private readonly ILogger<StablecoinPaymentService> _logger;
+    private readonly IStablecoinConversionReporter? _reporter;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _storeGates = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -151,7 +152,8 @@ public sealed class StablecoinPaymentService
         ISparkLedgerStore ledger,
         TimeProvider time,
         bool available,
-        ILogger<StablecoinPaymentService> logger)
+        ILogger<StablecoinPaymentService> logger,
+        IStablecoinConversionReporter? reporter = null)
     {
         _valueOracle = valueOracle;
         _quotes = quotes;
@@ -163,6 +165,7 @@ public sealed class StablecoinPaymentService
         _time = time;
         Available = available;
         _logger = logger;
+        _reporter = reporter;
     }
 
     /// <summary>
@@ -261,7 +264,8 @@ public sealed class StablecoinPaymentService
         if (routes is null)
             return ([], "Spark could not list the networks it can receive from.");
 
-        var networks = SelectNetworks(routes, asset, due);
+        var disabledChains = await _storeConfig.GetDisabledNetworksAsync(storeId, cancellationToken).ConfigureAwait(false);
+        var networks = SelectNetworks(routes, asset, due, disabledChains);
         return networks.Count == 0
             ? ([], $"No network takes a {asset.Symbol} payment of {due.ToString(CultureInfo.InvariantCulture)} right now.")
             : (networks, null);
@@ -291,13 +295,16 @@ public sealed class StablecoinPaymentService
     internal static IReadOnlyList<StablecoinNetworkOption> SelectNetworks(
         IReadOnlyList<SparkCrossChainReceiveRoute> routes,
         StablecoinAsset asset,
-        decimal due) =>
+        decimal due,
+        IReadOnlyCollection<string>? disabledChains = null) =>
         routes
             .Where(route => route.Provider is SparkCrossChainProvider.Orchestra
                             && string.Equals(route.Asset, asset.Symbol, StringComparison.OrdinalIgnoreCase)
                             && route.LandsAsBitcoin
                             && !string.IsNullOrWhiteSpace(route.Chain)
                             && StablecoinPayments.NetworkIcon(route.Chain) is not null
+                            && (disabledChains is null
+                                || !disabledChains.Contains(route.Chain, StringComparer.OrdinalIgnoreCase))
                             && (route.BitcoinLimits is not { } limits
                                 || (limits.AdmitsUsd(due)
                                     && limits.AdmitsAmount(StablecoinAmounts.ToBaseUnits(due, (int)route.Decimals)))))
@@ -396,10 +403,23 @@ public sealed class StablecoinPaymentService
     /// against a fresh read once the gate is held, and a request that lost the race asks again.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// A quote without a return address: the server's own re-quote paths and any caller that does not collect one
+    /// get the chain's default, which is no return address. The checkout passes the payer's address to the overload
+    /// below.
+    /// </summary>
+    public Task<StablecoinQuoteResult> QuoteAsync(
+        string invoiceId,
+        PaymentMethodId paymentMethodId,
+        string? chain,
+        CancellationToken cancellationToken = default)
+        => QuoteAsync(invoiceId, paymentMethodId, chain, null, cancellationToken);
+
     public async Task<StablecoinQuoteResult> QuoteAsync(
         string invoiceId,
         PaymentMethodId paymentMethodId,
         string? chain,
+        string? refundAddress,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(invoiceId);
@@ -457,6 +477,13 @@ public sealed class StablecoinPaymentService
                 $"{asset.Symbol} on {network.Name} is not available right now. Try another network.");
         }
 
+        // The payer's return address, collected before any deposit address is shown. Required on the chains an
+        // exchange send cannot be unwound on (Tron, BNB Chain), optional elsewhere; validated against the route so
+        // the token contract and a malformed address are refused. Passed to the provider at receive (SDK 0.29.0
+        // refundAddress), which returns an undeliverable deposit to it, and stored on the quote for the failure path.
+        if (!StablecoinRefundAddress.TryNormalize(network.Chain, refundAddress, route.ContractAddress, null, out var refund, out var refundError))
+            return StablecoinQuoteResult.Refused(refundError!);
+
         var decimals = (int)route.Decimals;
         var due = StablecoinAmounts.ToBaseUnits(invoice.Due, decimals);
         var step = StablecoinAmounts.Pow10(Math.Max(0, decimals - StablecoinPayments.Divisibility));
@@ -469,7 +496,7 @@ public sealed class StablecoinPaymentService
         for (var attempt = 0; attempt < MaxFingerprintAttempts; attempt++)
         {
             var amount = due + step * nudge;
-            var (quote, refusal) = await RequestQuoteAsync(invoice, asset, network, route, sdk, amount, cancellationToken)
+            var (quote, refusal) = await RequestQuoteAsync(invoice, asset, network, route, sdk, amount, refund, cancellationToken)
                 .ConfigureAwait(false);
             if (quote is null)
                 return refusal!;
@@ -512,7 +539,7 @@ public sealed class StablecoinPaymentService
                     else if (!StablecoinQuoteMatcher.FingerprintTaken(
                                  fresh, route, quote.ExpectedReceivedAmount, quote.ServiceFeeAmount))
                     {
-                        recorded = NewRecord(invoice, asset, route, quote, ask, fee, now);
+                        recorded = NewRecord(invoice, asset, route, quote, ask, fee, refund, now);
                         // Recorded before anyone is shown the address: the row is the only thing that will
                         // attribute a payment to it, so an address shown without one is money that arrives
                         // unattributable.
@@ -653,12 +680,13 @@ public sealed class StablecoinPaymentService
         SparkCrossChainReceiveRoute route,
         ISparkSdkClient sdk,
         BigInteger amount,
+        string? refundAddress,
         CancellationToken cancellationToken)
     {
         try
         {
             var quote = await sdk
-                .ReceiveCrossChainAsync(route, amount, StablecoinPayments.MaxSlippageBps, cancellationToken)
+                .ReceiveCrossChainAsync(route, amount, StablecoinPayments.MaxSlippageBps, refundAddress, cancellationToken)
                 .WaitAsync(StablecoinPayments.QuoteDeadline, _time, cancellationToken)
                 .ConfigureAwait(false);
             return (quote, null);
@@ -695,6 +723,7 @@ public sealed class StablecoinPaymentService
         SparkCrossChainReceiveQuote quote,
         BigInteger ask,
         decimal fee,
+        string? refundAddress,
         DateTimeOffset now) => new()
     {
         Id = Guid.NewGuid().ToString("N"),
@@ -710,6 +739,7 @@ public sealed class StablecoinPaymentService
         DepositBaseUnits = StablecoinQuote.FormatBaseUnits(quote.DepositAmount),
         AskedBaseUnits = StablecoinQuote.FormatBaseUnits(ask),
         PaymentRequest = PaymentRequestFor(route, quote.DepositAddress, ask),
+        RefundAddress = refundAddress,
         DueAmount = invoice.Due,
         FeeAmount = fee,
         ExpectedReceivedBaseUnits = StablecoinQuote.FormatBaseUnits(quote.ExpectedReceivedAmount),
@@ -840,7 +870,10 @@ public sealed class StablecoinPaymentService
         }
 
         if (payment.Status is not SparkPaymentStatus.Completed || conversion.Status is not SparkConversionStatus.Completed)
+        {
+            await ObserveConversionAsync(storeId, payment, conversion, openQuotes, cancellationToken).ConfigureAwait(false);
             return StablecoinReceiveOutcome.Pending;
+        }
 
         var settled = await _quotes
             .FindBySdkPaymentIdAsync(storeId, payment.SdkPaymentId, cancellationToken)
@@ -908,6 +941,55 @@ public sealed class StablecoinPaymentService
             .ConfigureAwait(false);
         return await CreditAsync(fresh ?? quote, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Surfaces a conversion's terminal non-delivery state once per transition, on the same poll that saw it. Only
+    /// Orchestra receives reach here (the caller returns earlier for anything else), nothing happens for the common
+    /// in-flight state, and every step is isolated so a reporter fault - a collector that is down, a settings read
+    /// that throws - cannot change what the payment settles to, nor throw out of the credit path.
+    /// </summary>
+    private async Task ObserveConversionAsync(
+        string storeId,
+        SparkPayment payment,
+        SparkConversionState conversion,
+        List<StablecoinQuote>? openQuotes,
+        CancellationToken cancellationToken)
+    {
+        if (_reporter is null || !StablecoinConversionAlert.IsAlertable(conversion.Status))
+            return;
+
+        try
+        {
+            var quote = await _quotes.FindBySdkPaymentIdAsync(storeId, payment.SdkPaymentId, cancellationToken).ConfigureAwait(false);
+            if (quote is null)
+            {
+                openQuotes ??= (await _quotes
+                        .ListOpenAsync(storeId, CandidatesExpiringAfter(payment.Timestamp), cancellationToken)
+                        .ConfigureAwait(false))
+                    .ToList();
+                if (StablecoinQuoteMatcher.Match(openQuotes, conversion, payment.Timestamp) is
+                    { Kind: StablecoinMatchKind.Matched, Quote: { } matched })
+                {
+                    quote = matched;
+                }
+            }
+
+            if (quote is not null)
+                await _reporter.ObserveAsync(storeId, quote, conversion, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Store {StoreId}: stablecoin conversion alert failed for payment {SdkPaymentId}",
+                storeId, payment.SdkPaymentId);
+        }
+    }
+
+    /// <summary>
+    /// Sends a signed test alert to the collector so an operator can confirm the secret and Telegram relay without a
+    /// failed conversion. False when alerting is not configured or the send failed.
+    /// </summary>
+    public Task<bool> SendConversionTestAlertAsync(string storeId, CancellationToken cancellationToken = default) =>
+        _reporter?.SendTestAlertAsync(storeId, cancellationToken) ?? Task.FromResult(false);
 
     /// <summary>
     /// How far short of its quote's due a sats delivery may be worth, at the live price, and still read as the quote

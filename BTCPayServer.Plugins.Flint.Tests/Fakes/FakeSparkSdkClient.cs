@@ -1099,12 +1099,13 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
         SparkCrossChainReceiveRoute route,
         BigInteger amount,
         uint maxSlippageBps,
+        string? refundAddress,
         CancellationToken cancellationToken = default)
     {
         ThrowIfConfigured();
         // Locked: the service asks for quotes concurrently, and a List loses an Add it is raced on.
         lock (CrossChainReceiveCalls)
-            CrossChainReceiveCalls.Add(new CrossChainReceiveCall(route, amount, maxSlippageBps));
+            CrossChainReceiveCalls.Add(new CrossChainReceiveCall(route, amount, maxSlippageBps, refundAddress));
         _writeLog?.Record("sdk:cc-receive");
 
         if (HoldCrossChainReceiveUntil is { } hold)
@@ -1180,6 +1181,8 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
         BigInteger? paid = null,
         bool withConversion = true,
         SparkPaymentStatus status = SparkPaymentStatus.Completed,
+        SparkConversionStatus conversionStatus = SparkConversionStatus.Completed,
+        string? refundTxHash = null,
         BigInteger? delivered = null,
         DateTimeOffset? at = null) =>
         new(
@@ -1197,7 +1200,7 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
             Conversion: withConversion
                 ? new SparkConversionState(
                     SparkCrossChainProvider.Orchestra,
-                    SparkConversionStatus.Completed,
+                    conversionStatus,
                     ProviderQuoteId: $"orchestra-quote-{sdkPaymentId}",
                     ProviderOrderId: $"orchestra-order-{sdkPaymentId}",
                     DeliveredAmount: delivered ?? quote.ExpectedReceivedAmount,
@@ -1210,10 +1213,11 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
                     AssetAmountIn: paid ?? quote.DepositAmount,
                     EstimatedOut: quote.ExpectedReceivedAmount,
                     ServiceFeeAmount: quote.ServiceFeeAmount,
-                    ExternalTxHash: $"0xpayer{sdkPaymentId}")
+                    ExternalTxHash: $"0xpayer{sdkPaymentId}",
+                    RefundTxHash: refundTxHash)
                 : null);
 
-    public sealed record CrossChainReceiveCall(SparkCrossChainReceiveRoute Route, BigInteger Amount, uint MaxSlippageBps);
+    public sealed record CrossChainReceiveCall(SparkCrossChainReceiveRoute Route, BigInteger Amount, uint MaxSlippageBps, string? RefundAddress);
 
     #endregion
 

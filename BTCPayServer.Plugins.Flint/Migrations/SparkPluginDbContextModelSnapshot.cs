@@ -221,6 +221,15 @@ namespace BTCPayServer.Plugins.Flint.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("LastAlertedStatus")
+                        .HasColumnType("text");
+
+                    b.Property<string>("RefundAddress")
+                        .HasColumnType("text");
+
+                    b.Property<string>("RefundTxHash")
+                        .HasColumnType("text");
+
                     b.Property<string>("ProviderOrderId")
                         .HasColumnType("text");
 

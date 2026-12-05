@@ -293,6 +293,7 @@ public class SparkServiceEventWiringTests
                         estimatedOut: new BigInteger(10_000),
                         deliveredAmount: new BigInteger(10_004),
                         externalTxHash: "0xpayertx",
+                        refundTxHash: null,
                         status: ConversionStatus.Completed,
                         feeAmount: new BigInteger(76_000),
                         serviceFeeAmount: new BigInteger(80_000),

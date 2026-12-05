@@ -30,13 +30,14 @@ public class StablecoinPaymentServiceTests
         public InMemoryStablecoinQuoteStore Quotes => Harness.Quotes;
     }
 
-    private static Setup Create(bool available = true, bool walletRunning = true, TimeProvider? time = null)
+    private static Setup Create(bool available = true, bool walletRunning = true, TimeProvider? time = null,
+        IStablecoinConversionReporter? reporter = null)
     {
         var sdk = new FakeSparkSdkClient();
         var runtime = new FakeSparkStoreRuntime();
         if (walletRunning)
             runtime.Clients[StoreId] = sdk;
-        return new Setup(new StablecoinHarness(runtime, available, time), sdk);
+        return new Setup(new StablecoinHarness(runtime, available, time, reporter: reporter), sdk);
     }
 
     /// <summary>An invoice with both prompts, offering every network the fake's route table carries for each.</summary>
@@ -55,10 +56,10 @@ public class StablecoinPaymentServiceTests
     }
 
     private static async Task<StablecoinActiveQuote> QuoteOk(
-        Setup setup, string chain, string invoiceId = "invoice-1", StablecoinAsset? asset = null)
+        Setup setup, string chain, string invoiceId = "invoice-1", StablecoinAsset? asset = null, string? refundAddress = null)
     {
         var result = await setup.Service.QuoteAsync(
-            invoiceId, (asset ?? StablecoinPayments.Usdc).PaymentMethodId, chain, Ct);
+            invoiceId, (asset ?? StablecoinPayments.Usdc).PaymentMethodId, chain, refundAddress, Ct);
         Assert.True(result.Quote is not null, result.Error);
         return result.Quote!;
     }
@@ -92,6 +93,22 @@ public class StablecoinPaymentServiceTests
 
         Assert.Equal(["base"], StablecoinPaymentService.SelectNetworks(routes, StablecoinPayments.Usdc, 10m).Select(n => n.Chain).ToArray());
         Assert.Equal(["ethereum", "base"], StablecoinPaymentService.SelectNetworks(routes, StablecoinPayments.Usdc, 25m).Select(n => n.Chain).ToArray());
+    }
+
+    [Fact]
+    public void A_disabled_network_is_not_offered_and_ethereum_l1_is_disabled_by_default()
+    {
+        var routes = new FakeSparkSdkClient().CrossChainReceiveRoutes;
+
+        // The per-store allowlist default takes Ethereum L1 off (its quote hold cannot survive L1 confirmation).
+        Assert.Contains("ethereum", StablecoinNetworkPolicy.Default);
+
+        // No policy -> every route-offered network is shown; disabling ethereum drops only it.
+        var all = StablecoinPaymentService.SelectNetworks(routes, StablecoinPayments.Usdc, 10m).Select(n => n.Chain).ToArray();
+        var filtered = StablecoinPaymentService.SelectNetworks(routes, StablecoinPayments.Usdc, 10m, new[] { "ethereum" }).Select(n => n.Chain).ToArray();
+        Assert.Contains("ethereum", all);
+        Assert.DoesNotContain("ethereum", filtered);
+        Assert.Contains("base", filtered);
     }
 
     [Fact]
@@ -183,12 +200,43 @@ public class StablecoinPaymentServiceTests
     }
 
     [Fact]
+    public async Task A_return_address_is_validated_against_the_route_and_stored_on_the_quote()
+    {
+        var setup = Create();
+        Invoice(setup);
+
+        var result = await setup.Service.QuoteAsync(
+            "invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "base",
+            "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", Ct);
+
+        Assert.True(result.Quote is not null, result.Error);
+        var record = Assert.Single(setup.Quotes.Quotes);
+        Assert.Equal("0x742d35Cc6634C0532925a3b844Bc454e4438f44e", record.RefundAddress);
+    }
+
+    [Fact]
+    public async Task A_chain_that_requires_a_return_address_refuses_a_quote_without_one()
+    {
+        var setup = Create();
+        Invoice(setup);
+
+        // bsc is a required-return-address chain; with none given the quote is refused before the SDK is asked.
+        var result = await setup.Service.QuoteAsync(
+            "invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "bsc", null, Ct);
+
+        Assert.Null(result.Quote);
+        Assert.Contains("return", result.Error!);
+        Assert.Empty(setup.Quotes.Quotes);
+        Assert.Empty(setup.Sdk.CrossChainReceiveCalls);
+    }
+
+    [Fact]
     public async Task An_eighteen_decimal_route_is_quoted_in_its_own_units()
     {
         var setup = Create();
         Invoice(setup);
 
-        var quote = await QuoteOk(setup, "bsc");
+        var quote = await QuoteOk(setup, "bsc", refundAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e");
 
         var call = Assert.Single(setup.Sdk.CrossChainReceiveCalls);
         Assert.Equal(BigInteger.Parse("10000000000000000000"), call.Amount);
@@ -202,7 +250,7 @@ public class StablecoinPaymentServiceTests
         var setup = Create();
         Invoice(setup);
 
-        var tron = await QuoteOk(setup, "tron", asset: StablecoinPayments.Usdt);
+        var tron = await QuoteOk(setup, "tron", asset: StablecoinPayments.Usdt, refundAddress: "T999999999999999999999999999999999");
         var solana = await QuoteOk(setup, "solana");
 
         Assert.Equal(tron.DepositAddress, tron.PaymentRequest);
@@ -688,7 +736,7 @@ public class StablecoinPaymentServiceTests
         var setup = Create();
         var invoice = Invoice(setup);
         setup.Sdk.ReceiveDepositDust = 123_456_789;
-        var shown = await QuoteOk(setup, "bsc");
+        var shown = await QuoteOk(setup, "bsc", refundAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e");
         var sdkQuote = SdkQuoteFor(setup, shown);
         Assert.Equal("10.080001", shown.Amount);
 
@@ -698,6 +746,26 @@ public class StablecoinPaymentServiceTests
         var payment = Assert.Single(invoice.Payments);
         Assert.Equal(10.080001m, payment.Value);
         Assert.Equal(10m, payment.Value - payment.Fee);
+    }
+
+    [Fact]
+    public async Task An_alerter_that_throws_on_a_failed_conversion_does_not_change_the_credit_result()
+    {
+        // The conversion-alert reporter runs on the settlement path for a non-delivered receive. If it throws - a
+        // collector down, a bad config - settlement must be unaffected: the arrival is simply Pending, not an exception.
+        var reporter = new ThrowingConversionReporter();
+        var setup = Create(reporter: reporter);
+        Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+
+        var failed = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", conversionStatus: SparkConversionStatus.Failed);
+
+        var outcome = await setup.Service.TryCreditAsync(StoreId, failed, Ct);
+
+        Assert.Equal(StablecoinReceiveOutcome.Pending, outcome);
+        Assert.True(reporter.ObserveCalls > 0, "the reporter must have been reached for its isolation to be proven");
     }
 
     [Fact]

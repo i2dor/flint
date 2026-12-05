@@ -486,6 +486,26 @@ public class SparkController : Controller
         return RedirectToAction(nameof(Status), new { storeId });
     }
 
+    [HttpPost("status/test-alert")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+    public async Task<IActionResult> StablecoinTestAlert(
+        [FromRoute] string storeId,
+        CancellationToken cancellationToken)
+    {
+        if (!ResolveStore(storeId, out var store))
+            return NotFound();
+
+        storeId = store.Id;
+
+        if (await _stablecoins.SendConversionTestAlertAsync(storeId, cancellationToken).ConfigureAwait(false))
+            TempData[WellKnownTempData.SuccessMessage] = "Test alert sent. Check the monitoring Telegram.";
+        else
+            TempData[WellKnownTempData.ErrorMessage] =
+                "Could not send the test alert. Set the collector URL and secret in the plugin's server settings first.";
+
+        return RedirectToAction(nameof(Status), new { storeId });
+    }
+
     #endregion
 
     #region Sweep

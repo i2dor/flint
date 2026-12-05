@@ -128,6 +128,24 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         }
     }
 
+    public Task<bool> TryMarkConversionAlertedAsync(
+        string quoteId,
+        string status,
+        string? refundTxHash,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            var quote = Quotes.FirstOrDefault(q => q.Id == quoteId);
+            if (quote is null || quote.LastAlertedStatus == status)
+                return Task.FromResult(false);
+            quote.LastAlertedStatus = status;
+            if (refundTxHash is not null)
+                quote.RefundTxHash = refundTxHash;
+            return Task.FromResult(true);
+        }
+    }
+
     public Task<IReadOnlyList<StablecoinQuote>> ListUncreditedAsync(
         string storeId,
         DateTimeOffset settledFrom,
@@ -195,6 +213,9 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         DepositBaseUnits = quote.DepositBaseUnits,
         AskedBaseUnits = quote.AskedBaseUnits,
         PaymentRequest = quote.PaymentRequest,
+        RefundAddress = quote.RefundAddress,
+        LastAlertedStatus = quote.LastAlertedStatus,
+        RefundTxHash = quote.RefundTxHash,
         DueAmount = quote.DueAmount,
         FeeAmount = quote.FeeAmount,
         ExpectedReceivedBaseUnits = quote.ExpectedReceivedBaseUnits,
@@ -232,6 +253,9 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
     }
 
     public ConcurrentDictionary<string, Invoice> Invoices { get; } = new();
+
+    /// <summary>Lines written to invoice logs, in order, so a test can assert what the reporter recorded.</summary>
+    public List<(string InvoiceId, string Message)> Logs { get; } = [];
 
     public Exception? FailPaymentsWith { get; set; }
 
@@ -284,6 +308,13 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
         invoice.Prompts.TryGetValue(paymentMethodId, out var details);
         return Task.FromResult<StablecoinInvoice?>(new StablecoinInvoice(
             invoice.Id, invoice.StoreId, invoice.Payable && details is not null, invoice.Due, details));
+    }
+
+    public Task AddInvoiceLogAsync(string invoiceId, string message, CancellationToken cancellationToken = default)
+    {
+        lock (Logs)
+            Logs.Add((invoiceId, message));
+        return Task.CompletedTask;
     }
 
     public Task ShowQuoteAsync(
@@ -350,6 +381,39 @@ public sealed class FakeStablecoinStoreConfig : IStablecoinStoreConfig
             Enabled.Remove(storeId);
         return Task.FromResult(true);
     }
+
+    /// <summary>Per-store disabled networks for the tests; empty by default so every offered network stays on.</summary>
+    public Dictionary<string, IReadOnlyCollection<string>> Disabled { get; } = new(StringComparer.Ordinal);
+
+    public Task<IReadOnlyCollection<string>> GetDisabledNetworksAsync(string storeId, CancellationToken cancellationToken = default)
+    {
+        if (FailWith is not null)
+            throw FailWith;
+        return Task.FromResult(Disabled.TryGetValue(storeId, out var d) ? d : (IReadOnlyCollection<string>)Array.Empty<string>());
+    }
+
+    public Task SetDisabledNetworksAsync(string storeId, IReadOnlyCollection<string> disabledChains, CancellationToken cancellationToken = default)
+    {
+        if (FailWith is not null)
+            throw FailWith;
+        Disabled[storeId] = disabledChains;
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>A reporter that always throws, to prove the settlement path isolates it so the credit is unaffected.</summary>
+public sealed class ThrowingConversionReporter : IStablecoinConversionReporter
+{
+    public int ObserveCalls { get; private set; }
+
+    public Task ObserveAsync(string storeId, StablecoinQuote quote, SparkConversionState conversion, CancellationToken cancellationToken = default)
+    {
+        ObserveCalls++;
+        throw new InvalidOperationException("the alerter is down");
+    }
+
+    public Task<bool> SendTestAlertAsync(string storeId, CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException("the alerter is down");
 }
 
 /// <summary>A <see cref="StablecoinPaymentService"/> over the fakes above.</summary>
@@ -359,7 +423,8 @@ public sealed class StablecoinHarness
         ISparkStoreRuntime runtime,
         bool available = true,
         TimeProvider? time = null,
-        WriteLog? writeLog = null)
+        WriteLog? writeLog = null,
+        IStablecoinConversionReporter? reporter = null)
     {
         Time = time ?? TimeProvider.System;
         Quotes = new InMemoryStablecoinQuoteStore(writeLog);
@@ -369,7 +434,7 @@ public sealed class StablecoinHarness
         Routes = new StablecoinRouteCache(Time, NullLogger<StablecoinRouteCache>.Instance);
         Ledger = new InMemorySparkLedgerStore();
         Service = new StablecoinPaymentService(
-            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, Time, available, Log);
+            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, Time, available, Log, reporter);
     }
 
     public TimeProvider Time { get; }

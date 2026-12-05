@@ -143,6 +143,27 @@ public class EfStablecoinQuoteStore : IStablecoinQuoteStore
         return updated == 1;
     }
 
+    public async Task<bool> TryMarkConversionAlertedAsync(
+        string quoteId,
+        string status,
+        string? refundTxHash,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(quoteId);
+        ArgumentException.ThrowIfNullOrEmpty(status);
+
+        await using var context = _contextFactory.CreateContext();
+        // Compare-and-set: only the pass that changes the status updates a row, so the alert fires once per
+        // transition. The refund tx is only ever written, never cleared, so a later non-refunded poll cannot erase it.
+        var updated = await context.StablecoinQuotes
+            .Where(q => q.Id == quoteId && q.LastAlertedStatus != status)
+            .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(q => q.LastAlertedStatus, status)
+                    .SetProperty(q => q.RefundTxHash, q => refundTxHash ?? q.RefundTxHash),
+                cancellationToken);
+        return updated == 1;
+    }
+
     public async Task<IReadOnlyList<StablecoinQuote>> ListUncreditedAsync(
         string storeId,
         DateTimeOffset settledFrom,

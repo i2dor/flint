@@ -228,6 +228,15 @@
                     @(Model.StablecoinsEnabled ? "Turn off USDC and USDT" : "Accept USDC and USDT")
                 </button>
             </form>
+            @*
+                Sends a signed test event to the monitoring collector so an operator can confirm the secret and the
+                Telegram relay without waiting for a failed conversion. The collector URL and secret are server-level.
+            *@
+            <form method="post" asp-action="StablecoinTestAlert" asp-route-storeId="@Model.StoreId"
+                  permission="@Policies.CanModifyStoreSettings" id="SparkStablecoinTestAlertForm" class="mt-2">
+                <button type="submit" class="btn btn-link p-0 align-baseline" id="SparkStablecoinTestAlert">Send a test monitoring alert</button>
+                <span class="text-secondary small"> - checks the collector secret and Telegram without a failed conversion.</span>
+            </form>
         }
 
         @*

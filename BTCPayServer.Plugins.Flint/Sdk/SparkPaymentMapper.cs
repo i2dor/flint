@@ -151,7 +151,8 @@ public static class SparkPaymentMapper
                     orchestra.assetAmountIn,
                     orchestra.estimatedOut,
                     orchestra.serviceFeeAmount,
-                    NullIfBlank(orchestra.externalTxHash));
+                    NullIfBlank(orchestra.externalTxHash),
+                    NullIfBlank(orchestra.refundTxHash));
 
             case ConversionInfo.Boltz boltz:
                 // Recorded even though no Boltz route currently prepares, so a payment that somehow took one is

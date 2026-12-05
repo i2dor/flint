@@ -66,6 +66,24 @@ public class StablecoinQuote
     /// <summary>What the payer's wallet is given: an EIP-681 URI on an EVM chain, the bare address elsewhere.</summary>
     public string PaymentRequest { get; set; } = null!;
 
+    /// <summary>
+    /// The payer's return address, collected at checkout before this quote's deposit address was shown: where a
+    /// conversion that cannot be completed is returned (via the conversion service's RefundPendingConversions in the
+    /// failure path). Null when the chain did not require one and the payer left it blank. Never shown in full - see
+    /// <see cref="StablecoinRefundAddress.Mask"/>.
+    /// </summary>
+    public string? RefundAddress { get; set; }
+
+    /// <summary>
+    /// The conversion status this quote was last alerted on, so a failed/refunding/refunded condition is alerted
+    /// once per transition rather than on every polling pass. Null until the first alert. See
+    /// <see cref="Services.StablecoinConversionAlert"/>.
+    /// </summary>
+    public string? LastAlertedStatus { get; set; }
+
+    /// <summary>The provider's refund transaction, recorded once a failed conversion has been returned to the payer.</summary>
+    public string? RefundTxHash { get; set; }
+
     /// <summary>The invoice's net due when the quote was made, in the prompt currency (USDC or USDT).</summary>
     public decimal DueAmount { get; set; }
 

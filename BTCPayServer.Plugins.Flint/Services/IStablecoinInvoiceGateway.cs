@@ -87,4 +87,10 @@ public interface IStablecoinInvoiceGateway
     Task<StablecoinCreditOutcome> AddPaymentAsync(
         StablecoinCreditRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Writes a line to the invoice's own event log, visible in BTCPay's invoice history.</summary>
+    Task AddInvoiceLogAsync(
+        string invoiceId,
+        string message,
+        CancellationToken cancellationToken = default);
 }

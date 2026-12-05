@@ -175,6 +175,10 @@ public enum SparkConversionStatus
 /// <param name="ExternalTxHash">
 /// The transaction on the non-Spark chain: the payer's funding deposit on a receive, the delivery on a send.
 /// </param>
+/// <param name="RefundTxHash">
+/// The transaction that returned an undeliverable deposit to the payer, set once the provider has refunded
+/// (Spark SDK 0.28.6+ <c>conversion_info.refund_tx_hash</c>).
+/// </param>
 public sealed record SparkConversionState(
     SparkCrossChainProvider Provider,
     SparkConversionStatus Status,
@@ -190,7 +194,8 @@ public sealed record SparkConversionState(
     BigInteger? AssetAmountIn = null,
     BigInteger? EstimatedOut = null,
     BigInteger? ServiceFeeAmount = null,
-    string? ExternalTxHash = null)
+    string? ExternalTxHash = null,
+    string? RefundTxHash = null)
 {
     /// <summary>True while the provider has neither delivered nor given up.</summary>
     public bool IsInFlight => Status is SparkConversionStatus.Pending or SparkConversionStatus.Unknown;

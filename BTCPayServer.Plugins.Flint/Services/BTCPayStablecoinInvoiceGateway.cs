@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
 using BTCPayServer.Events;
+using BTCPayServer.Logging;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Flint.Payments;
 using BTCPayServer.Services.Invoices;
@@ -101,6 +102,14 @@ public sealed class BTCPayStablecoinInvoiceGateway : IStablecoinInvoiceGateway
         }
 
         return new StablecoinInvoice(invoice.Id, invoice.StoreId, payable, due, details);
+    }
+
+    public async Task AddInvoiceLogAsync(string invoiceId, string message, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(invoiceId);
+        var logs = new InvoiceLogs();
+        logs.Write(message, InvoiceEventData.EventSeverity.Info);
+        await _invoiceRepository.AddInvoiceLogs(invoiceId, logs).ConfigureAwait(false);
     }
 
     public async Task ShowQuoteAsync(

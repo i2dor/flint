@@ -150,6 +150,7 @@ public class SparkControllerStoreScopeTests
     [InlineData("Status GET")]
     [InlineData("EnableLightning POST")]
     [InlineData("Stablecoins POST")]
+    [InlineData("StablecoinTestAlert POST")]
     [InlineData("Sweep GET")]
     [InlineData("Sweep POST")]
     [InlineData("SweepPreview POST")]
@@ -201,6 +202,7 @@ public class SparkControllerStoreScopeTests
             "Status GET" => await h.Mvc.Status(VictimStore, ct),
             "EnableLightning POST" => await h.Mvc.EnableLightning(VictimStore, confirmed: true, ct),
             "Stablecoins POST" => await h.Mvc.Stablecoins(VictimStore, enabled: true, ct),
+            "StablecoinTestAlert POST" => await h.Mvc.StablecoinTestAlert(VictimStore, ct),
             "Sweep GET" => await h.Mvc.Sweep(VictimStore, 0, 25, ct),
             "Sweep POST" => await h.Mvc.Sweep(
                 VictimStore, new SparkSweepViewModel { Settings = new SweepSettingsInput { Enabled = true } }, ct),

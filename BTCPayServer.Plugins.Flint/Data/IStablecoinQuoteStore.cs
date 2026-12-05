@@ -64,6 +64,18 @@ public interface IStablecoinQuoteStore
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Compare-and-set of the conversion status a quote was last alerted on (and its refund tx, once refunded), so a
+    /// failed, refunding or refunded condition is alerted once per transition rather than on every polling pass.
+    /// Returns true only when the status actually changed - the caller treats that as "this is the transition, alert
+    /// now", which keeps a racing pair of polls to a single alert.
+    /// </summary>
+    Task<bool> TryMarkConversionAlertedAsync(
+        string quoteId,
+        string status,
+        string? refundTxHash,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Settled quotes whose BTCPay credit has not landed yet, settled at or after <paramref name="settledFrom"/>,
     /// oldest first.
     /// </summary>

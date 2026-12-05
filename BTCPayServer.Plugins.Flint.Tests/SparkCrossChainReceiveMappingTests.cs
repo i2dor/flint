@@ -97,10 +97,13 @@ public class SparkCrossChainReceiveMappingTests
             timestamp: 1_785_806_574,
             method: PaymentMethod.Spark,
             details: new PaymentDetails.Spark(null!, null!, new ConversionInfo.Orchestra(
-                "order-1", "quote-1", null!, "base", "8453", "USDC", "spark1wallet",
-                new BigInteger(10_080_000), new BigInteger(10_000), new BigInteger(10_004), "0xpayer",
-                ConversionStatus.Completed, new BigInteger(76_000), new BigInteger(80_000), "USDC", 6, 6,
-                "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")),
+                orderId: "order-1", quoteId: "quote-1", readToken: null!, chain: "base", chainId: "8453",
+                asset: "USDC", recipientAddress: "spark1wallet", assetAmountIn: new BigInteger(10_080_000),
+                estimatedOut: new BigInteger(10_000), deliveredAmount: new BigInteger(10_004),
+                externalTxHash: "0xpayer", refundTxHash: null, status: ConversionStatus.Completed,
+                feeAmount: new BigInteger(76_000), serviceFeeAmount: new BigInteger(80_000), serviceFeeAsset: "USDC",
+                serviceFeeAssetDecimals: 6, assetDecimals: 6,
+                assetContract: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")),
             conversionDetails: null!);
 
         var mapped = SparkPaymentMapper.Map(payment, new StubBolt11Parser());
