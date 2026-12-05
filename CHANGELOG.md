@@ -7,6 +7,34 @@ All notable changes to this plugin are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-05
+
+Breez SDK upgrade that unlocks native stablecoin refunds, plus conversion-failure
+alerting and the checkout copy around it.
+
+### Added
+
+- **Refund address on stablecoin receive.** Breez.Sdk.Spark 0.28.4 -> 0.28.6: the
+  cross-chain receive now takes a per-network refund address (required where the
+  network has no fallback, optional on Base/Solana), collected and validated at
+  checkout and passed to the SDK.
+- **Conversion-failure alerting.** A conversion that failed, is refunding, or was
+  refunded is surfaced to a monitoring collector (source tag `flint`) and written
+  once to the invoice log, one alert per status transition. A server-admin "Send a
+  test alert" button on the Status page exercises the path.
+- **Per-store network allowlist** for stablecoin receives, with Ethereum L1 off by
+  default.
+
+### Changed
+
+- Checkout copy: a send-only warning naming the asset and network, a price-lock note
+  by the timer, and a quote-expired message.
+
+### Database
+
+- New nullable columns on `StablecoinQuotes` (`RefundAddress`, `LastAlertedStatus`,
+  `LastSentStatus`, `RefundTxHash`) via migration `20261205055350_StablecoinRefundAddress`.
+
 ## [1.4.0.2] — 2026-11-22
 
 Wallet History UI polish and two correctness fixes on the live write path.
