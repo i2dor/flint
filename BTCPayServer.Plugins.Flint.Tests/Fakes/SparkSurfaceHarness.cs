@@ -295,7 +295,7 @@ public sealed class SparkSurfaceHarness
             settings, provisioner, wiring, seedResolver, statusReader, sweepEngine, sweepSettings,
             depositService, stableBalanceService, exit, runtime, exitStateBackups,
             crossChainCatalog, stablecoins.Service, null!, null!,
-            new FakeAuthorizationService(), NullLogger<SparkController>.Instance);
+            new FakeAuthorizationService(), null!, NullLogger<SparkController>.Instance);
 
         var api = new GreenfieldSparkController(
             settings,

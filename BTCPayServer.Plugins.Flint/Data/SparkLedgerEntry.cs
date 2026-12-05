@@ -193,4 +193,24 @@ public interface ISparkLedgerStore
 
     /// <summary>Total number of entries for <paramref name="storeId"/>.</summary>
     Task<long> CountAsync(string storeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Aggregates the store's entire ledger into credit and debit totals in millisatoshi.
+    /// Used by the balance reconciliation check.
+    /// </summary>
+    Task<SparkLedgerSum> SumAsync(string storeId, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Aggregated credit and debit totals for a single store's ledger.</summary>
+/// <param name="CreditMsat">Sum of <see cref="SparkLedgerEntryType.LightningReceive"/>,
+/// <see cref="SparkLedgerEntryType.StablecoinReceive"/>, and
+/// <see cref="SparkLedgerEntryType.OnchainDeposit"/> <c>AmountMsat</c> values.</param>
+/// <param name="DebitMsat">Sum of <c>AmountMsat</c> for
+/// <see cref="SparkLedgerEntryType.Send"/>, <see cref="SparkLedgerEntryType.Sweep"/>, and
+/// <see cref="SparkLedgerEntryType.UnilateralExit"/>.</param>
+/// <param name="FeeMsat">Sum of <c>FeeMsat</c> for the same debit types.</param>
+public sealed record SparkLedgerSum(long CreditMsat, long DebitMsat, long FeeMsat)
+{
+    /// <summary>Ledger balance in sats: (credits - debits - fees) / 1000, truncated.</summary>
+    public long BalanceSats => (CreditMsat - DebitMsat - FeeMsat) / 1000;
 }

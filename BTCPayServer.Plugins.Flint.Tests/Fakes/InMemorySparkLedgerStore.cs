@@ -87,4 +87,29 @@ public sealed class InMemorySparkLedgerStore : ISparkLedgerStore
             return Task.FromResult(count);
         }
     }
+
+    public Task<SparkLedgerSum> SumAsync(string storeId, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            var creditTypes = new[]
+            {
+                SparkLedgerEntryType.LightningReceive,
+                SparkLedgerEntryType.StablecoinReceive,
+                SparkLedgerEntryType.OnchainDeposit,
+            };
+            var debitTypes = new[]
+            {
+                SparkLedgerEntryType.Send,
+                SparkLedgerEntryType.Sweep,
+                SparkLedgerEntryType.UnilateralExit,
+            };
+            var credits = _entries.Where(e => e.StoreId == storeId && creditTypes.Contains(e.EntryType));
+            var debits = _entries.Where(e => e.StoreId == storeId && debitTypes.Contains(e.EntryType)).ToList();
+            return Task.FromResult(new SparkLedgerSum(
+                credits.Sum(e => e.AmountMsat),
+                debits.Sum(e => e.AmountMsat),
+                debits.Sum(e => e.FeeMsat)));
+        }
+    }
 }

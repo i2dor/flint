@@ -17,9 +17,6 @@ namespace BTCPayServer.Plugins.Flint.Services;
 
 public sealed class SparkLedgerQueryService
 {
-    // Open-quote window: quotes expire and then the SDK probes for 24h past expiry.
-    private static readonly TimeSpan PendingMatchWindow = TimeSpan.FromDays(1);
-
     private static readonly IReadOnlyDictionary<string, string> ExplorerBase =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -108,10 +105,20 @@ public sealed class SparkLedgerQueryService
         // Available assets/chains across the whole store (for filter buttons).
         var (availableAssets, availableChains) = await GetAvailableFiltersAsync(ctx, storeId, ct).ConfigureAwait(false);
 
-        // Pending: unsettled stablecoin quotes still within the match window.
-        var window = DateTimeOffset.UtcNow - PendingMatchWindow;
+        // Pending: quotes that need operator attention or may still settle.
+        // - Settled but not credited (SdkPaymentId set, CreditedAt null): money arrived, invoice not yet
+        //   updated. The credit retry runs for CreditRetryHorizon; show regardless of age so a stuck
+        //   credit is never silently hidden ("Needs attention").
+        // - Open within StablecoinPayments.MatchWindow: the SDK probes for a matching payment for 48h
+        //   past a quote's own expiry, so an in-flight deposit-to-conversion may still complete. These
+        //   quotes have SdkPaymentId == null; PaidBaseUnits is set only at settlement (same transaction),
+        //   so there is no earlier DB signal for "deposit observed" - the MatchWindow is the proxy.
+        var now = DateTimeOffset.UtcNow;
+        var matchCutoff = now - StablecoinPayments.MatchWindow;
         var pending = await ctx.StablecoinQuotes
-            .Where(q2 => q2.StoreId == storeId && q2.SdkPaymentId == null && q2.ExpiresAt > window)
+            .Where(q2 => q2.StoreId == storeId &&
+                (  (q2.SdkPaymentId != null && q2.CreditedAt == null)
+                || (q2.SdkPaymentId == null  && q2.ExpiresAt > matchCutoff)))
             .OrderByDescending(q2 => q2.CreatedAt)
             .ToListAsync(ct)
             .ConfigureAwait(false);

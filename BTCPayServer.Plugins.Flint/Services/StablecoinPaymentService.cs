@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Flint.Data;
 using BTCPayServer.Plugins.Flint.Payments;
+using Microsoft.EntityFrameworkCore;
 using BTCPayServer.Plugins.Flint.Sdk;
 using Microsoft.Extensions.Logging;
 
@@ -131,6 +132,7 @@ public sealed class StablecoinPaymentService
     private readonly StablecoinRouteCache _routes;
     private readonly ICrossChainValueOracle _valueOracle;
     private readonly ISparkLedgerStore _ledger;
+    private readonly SparkPluginDbContextFactory? _alertDb;
     private readonly TimeProvider _time;
     private readonly ILogger<StablecoinPaymentService> _logger;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _storeGates = new(StringComparer.Ordinal);
@@ -149,6 +151,7 @@ public sealed class StablecoinPaymentService
         StablecoinRouteCache routes,
         ICrossChainValueOracle valueOracle,
         ISparkLedgerStore ledger,
+        SparkPluginDbContextFactory? alertDb,
         TimeProvider time,
         bool available,
         ILogger<StablecoinPaymentService> logger)
@@ -160,6 +163,7 @@ public sealed class StablecoinPaymentService
         _runtime = runtime;
         _routes = routes;
         _ledger = ledger;
+        _alertDb = alertDb;
         _time = time;
         Available = available;
         _logger = logger;
@@ -396,10 +400,23 @@ public sealed class StablecoinPaymentService
     /// against a fresh read once the gate is held, and a request that lost the race asks again.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// A quote without a return address: the server's own re-quote paths and any caller that does not collect one
+    /// get the chain's default, which is no return address. The checkout passes the payer's address to the overload
+    /// below.
+    /// </summary>
+    public Task<StablecoinQuoteResult> QuoteAsync(
+        string invoiceId,
+        PaymentMethodId paymentMethodId,
+        string? chain,
+        CancellationToken cancellationToken = default)
+        => QuoteAsync(invoiceId, paymentMethodId, chain, null, cancellationToken);
+
     public async Task<StablecoinQuoteResult> QuoteAsync(
         string invoiceId,
         PaymentMethodId paymentMethodId,
         string? chain,
+        string? refundAddress,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(invoiceId);
@@ -457,6 +474,12 @@ public sealed class StablecoinPaymentService
                 $"{asset.Symbol} on {network.Name} is not available right now. Try another network.");
         }
 
+        // The payer's return address, collected before any deposit address is shown and handed to the conversion
+        // service with the quote. Required on the chains an exchange send cannot be unwound on (Tron, BNB Chain),
+        // optional elsewhere; validated against the route so the token contract and a malformed address are refused.
+        if (!StablecoinRefundAddress.TryNormalize(network.Chain, refundAddress, route.ContractAddress, null, out var refund, out var refundError))
+            return StablecoinQuoteResult.Refused(refundError!);
+
         var decimals = (int)route.Decimals;
         var due = StablecoinAmounts.ToBaseUnits(invoice.Due, decimals);
         var step = StablecoinAmounts.Pow10(Math.Max(0, decimals - StablecoinPayments.Divisibility));
@@ -512,7 +535,7 @@ public sealed class StablecoinPaymentService
                     else if (!StablecoinQuoteMatcher.FingerprintTaken(
                                  fresh, route, quote.ExpectedReceivedAmount, quote.ServiceFeeAmount))
                     {
-                        recorded = NewRecord(invoice, asset, route, quote, ask, fee, now);
+                        recorded = NewRecord(invoice, asset, route, quote, ask, fee, refund, now);
                         // Recorded before anyone is shown the address: the row is the only thing that will
                         // attribute a payment to it, so an address shown without one is money that arrives
                         // unattributable.
@@ -695,6 +718,7 @@ public sealed class StablecoinPaymentService
         SparkCrossChainReceiveQuote quote,
         BigInteger ask,
         decimal fee,
+        string? refundAddress,
         DateTimeOffset now) => new()
     {
         Id = Guid.NewGuid().ToString("N"),
@@ -710,6 +734,7 @@ public sealed class StablecoinPaymentService
         DepositBaseUnits = StablecoinQuote.FormatBaseUnits(quote.DepositAmount),
         AskedBaseUnits = StablecoinQuote.FormatBaseUnits(ask),
         PaymentRequest = PaymentRequestFor(route, quote.DepositAddress, ask),
+        RefundAddress = refundAddress,
         DueAmount = invoice.Due,
         FeeAmount = fee,
         ExpectedReceivedBaseUnits = StablecoinQuote.FormatBaseUnits(quote.ExpectedReceivedAmount),
@@ -864,7 +889,7 @@ public sealed class StablecoinPaymentService
         var match = StablecoinQuoteMatcher.Match(openQuotes, conversion, payment.Timestamp);
         if (match is not { Kind: StablecoinMatchKind.Matched, Quote: { } quote })
         {
-            ReportUnattributed(storeId, payment, conversion, match);
+            await ReportUnattributedAsync(storeId, payment, conversion, match, cancellationToken).ConfigureAwait(false);
             return StablecoinReceiveOutcome.Unattributed;
         }
 
@@ -886,7 +911,7 @@ public sealed class StablecoinPaymentService
                 .ConfigureAwait(false);
             if (winner is null)
             {
-                ReportUnattributed(storeId, payment, conversion, match with { Kind = StablecoinMatchKind.Ambiguous });
+                await ReportUnattributedAsync(storeId, payment, conversion, match with { Kind = StablecoinMatchKind.Ambiguous }, cancellationToken).ConfigureAwait(false);
                 return StablecoinReceiveOutcome.Unattributed;
             }
 
@@ -1172,11 +1197,12 @@ public sealed class StablecoinPaymentService
         return LogLevel.Warning;
     }
 
-    private void ReportUnattributed(
+    private async Task ReportUnattributedAsync(
         string storeId,
         SparkPayment payment,
         SparkConversionState conversion,
-        StablecoinMatch match)
+        StablecoinMatch match,
+        CancellationToken cancellationToken)
     {
         if (_reportedUnattributed.Count > 10_000)
             _reportedUnattributed.Clear();
@@ -1205,6 +1231,32 @@ public sealed class StablecoinPaymentService
             match.Kind is StablecoinMatchKind.Ambiguous
                 ? $"fits {match.Candidates} open quotes equally well"
                 : "matches none of this store's open quotes");
+
+        // Durable record so the alert service can fire even after a process restart.
+        // Idempotent: if the row already exists the insert is ignored.
+        if (_alertDb is null)
+            return;
+        try
+        {
+            await using var ctx = _alertDb.CreateContext();
+            if (!await ctx.StablecoinUnattributedAlerts
+                    .AnyAsync(a => a.SdkPaymentId == payment.SdkPaymentId, cancellationToken)
+                    .ConfigureAwait(false))
+            {
+                ctx.StablecoinUnattributedAlerts.Add(new StablecoinUnattributedAlert
+                {
+                    SdkPaymentId = payment.SdkPaymentId,
+                    StoreId = storeId,
+                    AlertSentAt = default,  // zero = not yet sent
+                });
+                await ctx.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Store {StoreId}: could not persist unattributed alert record for {SdkPaymentId}",
+                storeId, payment.SdkPaymentId);
+        }
     }
 
     #endregion

@@ -79,4 +79,41 @@ public sealed class EfSparkLedgerStore : ISparkLedgerStore
             .LongCountAsync(cancellationToken)
             .ConfigureAwait(false);
     }
+
+    public async Task<SparkLedgerSum> SumAsync(string storeId, CancellationToken cancellationToken = default)
+    {
+        await using var context = _factory.CreateContext();
+
+        // Credit entry types: LightningReceive=0, StablecoinReceive=1, OnchainDeposit=5
+        var creditTypes = new[]
+        {
+            SparkLedgerEntryType.LightningReceive,
+            SparkLedgerEntryType.StablecoinReceive,
+            SparkLedgerEntryType.OnchainDeposit,
+        };
+        // Debit entry types: Send=2, Sweep=3, UnilateralExit=4
+        var debitTypes = new[]
+        {
+            SparkLedgerEntryType.Send,
+            SparkLedgerEntryType.Sweep,
+            SparkLedgerEntryType.UnilateralExit,
+        };
+
+        var creditMsat = await context.SparkLedger
+            .Where(e => e.StoreId == storeId && creditTypes.Contains(e.EntryType))
+            .SumAsync(e => e.AmountMsat, cancellationToken)
+            .ConfigureAwait(false);
+
+        var debitRow = await context.SparkLedger
+            .Where(e => e.StoreId == storeId && debitTypes.Contains(e.EntryType))
+            .GroupBy(_ => 1)
+            .Select(g => new { DebitMsat = g.Sum(e => e.AmountMsat), FeeMsat = g.Sum(e => e.FeeMsat) })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return new SparkLedgerSum(
+            creditMsat,
+            debitRow?.DebitMsat ?? 0L,
+            debitRow?.FeeMsat ?? 0L);
+    }
 }

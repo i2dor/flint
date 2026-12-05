@@ -195,6 +195,7 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         DepositBaseUnits = quote.DepositBaseUnits,
         AskedBaseUnits = quote.AskedBaseUnits,
         PaymentRequest = quote.PaymentRequest,
+        RefundAddress = quote.RefundAddress,
         DueAmount = quote.DueAmount,
         FeeAmount = quote.FeeAmount,
         ExpectedReceivedBaseUnits = quote.ExpectedReceivedBaseUnits,
@@ -210,7 +211,9 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         ProviderOrderId = quote.ProviderOrderId,
         ProviderQuoteId = quote.ProviderQuoteId,
         SettledAt = quote.SettledAt,
-        CreditedAt = quote.CreditedAt
+        CreditedAt = quote.CreditedAt,
+        AlertSentAt = quote.AlertSentAt,
+        AlertTierSent = quote.AlertTierSent
     };
 }
 
@@ -369,7 +372,7 @@ public sealed class StablecoinHarness
         Routes = new StablecoinRouteCache(Time, NullLogger<StablecoinRouteCache>.Instance);
         Ledger = new InMemorySparkLedgerStore();
         Service = new StablecoinPaymentService(
-            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, Time, available, Log);
+            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, null, Time, available, Log);
     }
 
     public TimeProvider Time { get; }

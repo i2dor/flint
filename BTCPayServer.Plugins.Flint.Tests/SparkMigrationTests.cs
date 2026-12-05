@@ -233,4 +233,5 @@ public class SparkMigrationTests
         Assert.False(
             Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.HasPendingModelChanges(context.Database));
     }
+
 }

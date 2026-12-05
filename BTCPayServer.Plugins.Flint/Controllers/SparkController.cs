@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using BTCPayServer.Abstractions.Constants;
 using BTCPayServer.Abstractions.Models;
 using BTCPayServer.Client;
+using BTCPayServer.Plugins.Emails.Services;
 using BTCPayServer.Data;
 using BTCPayServer.Models.StoreViewModels;
 using BTCPayServer.Plugins.Flint.Data;
@@ -99,6 +100,7 @@ public class SparkController : Controller
     private readonly SparkSendPaymentService _sendPayment;
     private readonly SparkLedgerQueryService _ledgerQuery;
     private readonly IAuthorizationService _authorizationService;
+    private readonly EmailSenderFactory _emailSenderFactory;
     private readonly ILogger<SparkController> _logger;
 
     public SparkController(
@@ -119,6 +121,7 @@ public class SparkController : Controller
         SparkSendPaymentService sendPayment,
         SparkLedgerQueryService ledgerQuery,
         IAuthorizationService authorizationService,
+        EmailSenderFactory emailSenderFactory,
         ILogger<SparkController> logger)
     {
         _settingsStore = settingsStore;
@@ -138,6 +141,7 @@ public class SparkController : Controller
         _sendPayment = sendPayment;
         _ledgerQuery = ledgerQuery;
         _authorizationService = authorizationService;
+        _emailSenderFactory = emailSenderFactory;
         _logger = logger;
     }
 
@@ -347,6 +351,13 @@ public class SparkController : Controller
 
         model.StablecoinsAvailable = _stablecoins.Available;
         model.StablecoinsEnabled = await _stablecoins.IsEnabledAsync(storeId, cancellationToken).ConfigureAwait(false);
+
+        var sparkSettings = await _settingsStore.GetAsync(storeId).ConfigureAwait(false);
+        if (sparkSettings?.Alerts?.Enabled == true)
+        {
+            var smtpReady = await _emailSenderFactory.IsComplete(storeId).ConfigureAwait(false);
+            model.AlertsEmailMisconfigured = !smtpReady;
+        }
 
         model.StableBalanceAvailable = _stableBalance.Available;
         if (_stableBalance.Available)

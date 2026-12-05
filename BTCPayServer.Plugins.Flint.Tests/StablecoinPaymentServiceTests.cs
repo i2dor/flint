@@ -55,10 +55,10 @@ public class StablecoinPaymentServiceTests
     }
 
     private static async Task<StablecoinActiveQuote> QuoteOk(
-        Setup setup, string chain, string invoiceId = "invoice-1", StablecoinAsset? asset = null)
+        Setup setup, string chain, string invoiceId = "invoice-1", StablecoinAsset? asset = null, string? refundAddress = null)
     {
         var result = await setup.Service.QuoteAsync(
-            invoiceId, (asset ?? StablecoinPayments.Usdc).PaymentMethodId, chain, Ct);
+            invoiceId, (asset ?? StablecoinPayments.Usdc).PaymentMethodId, chain, refundAddress, Ct);
         Assert.True(result.Quote is not null, result.Error);
         return result.Quote!;
     }
@@ -183,12 +183,43 @@ public class StablecoinPaymentServiceTests
     }
 
     [Fact]
+    public async Task A_return_address_is_validated_against_the_route_and_stored_on_the_quote()
+    {
+        var setup = Create();
+        Invoice(setup);
+
+        var result = await setup.Service.QuoteAsync(
+            "invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "base",
+            "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", Ct);
+
+        Assert.True(result.Quote is not null, result.Error);
+        var record = Assert.Single(setup.Quotes.Quotes);
+        Assert.Equal("0x742d35Cc6634C0532925a3b844Bc454e4438f44e", record.RefundAddress);
+    }
+
+    [Fact]
+    public async Task A_chain_that_requires_a_return_address_refuses_a_quote_without_one()
+    {
+        var setup = Create();
+        Invoice(setup);
+
+        // bsc is a required-return-address chain; with none given the quote is refused before the SDK is asked.
+        var result = await setup.Service.QuoteAsync(
+            "invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "bsc", null, Ct);
+
+        Assert.Null(result.Quote);
+        Assert.Contains("return", result.Error!);
+        Assert.Empty(setup.Quotes.Quotes);
+        Assert.Empty(setup.Sdk.CrossChainReceiveCalls);
+    }
+
+    [Fact]
     public async Task An_eighteen_decimal_route_is_quoted_in_its_own_units()
     {
         var setup = Create();
         Invoice(setup);
 
-        var quote = await QuoteOk(setup, "bsc");
+        var quote = await QuoteOk(setup, "bsc", refundAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e");
 
         var call = Assert.Single(setup.Sdk.CrossChainReceiveCalls);
         Assert.Equal(BigInteger.Parse("10000000000000000000"), call.Amount);
@@ -202,7 +233,7 @@ public class StablecoinPaymentServiceTests
         var setup = Create();
         Invoice(setup);
 
-        var tron = await QuoteOk(setup, "tron", asset: StablecoinPayments.Usdt);
+        var tron = await QuoteOk(setup, "tron", asset: StablecoinPayments.Usdt, refundAddress: "T999999999999999999999999999999999");
         var solana = await QuoteOk(setup, "solana");
 
         Assert.Equal(tron.DepositAddress, tron.PaymentRequest);
@@ -688,7 +719,7 @@ public class StablecoinPaymentServiceTests
         var setup = Create();
         var invoice = Invoice(setup);
         setup.Sdk.ReceiveDepositDust = 123_456_789;
-        var shown = await QuoteOk(setup, "bsc");
+        var shown = await QuoteOk(setup, "bsc", refundAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e");
         var sdkQuote = SdkQuoteFor(setup, shown);
         Assert.Equal("10.080001", shown.Amount);
 

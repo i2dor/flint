@@ -20,6 +20,8 @@ public class SparkPluginDbContext : DbContext
 
     public DbSet<SparkLedgerEntry> SparkLedger { get; set; } = null!;
 
+    public DbSet<StablecoinUnattributedAlert> StablecoinUnattributedAlerts { get; set; } = null!;
+
     /// <summary>
     /// Name of the partial unique index that enforces one active unilateral exit per store.
     /// </summary>
@@ -163,6 +165,15 @@ public class SparkPluginDbContext : DbContext
                 .HasDatabaseName("IX_SparkLedger_StoreId_PaymentHash");
             entity.Property(e => e.InvoiceRateEur).HasPrecision(38, 10);
             entity.Property(e => e.InvoiceRateRon).HasPrecision(38, 10);
+        });
+
+        modelBuilder.Entity<StablecoinUnattributedAlert>(entity =>
+        {
+            entity.HasKey(a => a.SdkPaymentId);
+            entity.ToTable("StablecoinUnattributedAlerts");
+            // Alert scan: unalerted entries per store, ordered by time.
+            entity.HasIndex(a => new { a.StoreId, a.AlertSentAt })
+                .HasDatabaseName("IX_StablecoinUnattributedAlerts_StoreId_AlertSentAt");
         });
 
         modelBuilder.Entity<UnilateralExitRecord>(entity =>

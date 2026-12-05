@@ -100,4 +100,7 @@ public class SparkStatusViewModel
 
     /// <summary>Whether checkout offers USDC and USDT: either payment method configured and not switched off.</summary>
     public bool StablecoinsEnabled { get; set; }
+
+    /// <summary>True when stablecoin alerts are enabled in settings but SMTP is not configured.</summary>
+    public bool AlertsEmailMisconfigured { get; set; }
 }

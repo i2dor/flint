@@ -397,6 +397,11 @@ public class SparkPlugin : BaseBTCPayServerPlugin
         // arrival is attributed to the invoice it paid.
         AddStablecoinPayments(services);
 
+        // Stablecoin alert monitoring: settled-uncredited quotes, unattributed receives, and balance reconciliation.
+        services.AddSingleton<StablecoinAlertService>();
+        services.AddSingleton<IHostedService>(provider =>
+            provider.GetRequiredService<StablecoinAlertService>());
+
         // Automatic exit-state backups. The task is the passive half: the interesting timing lives in
         // ExitStateBackupScheduler, and a pass whose only new work is asking ShouldTake costs one
         // dictionary read per store. One minute matches the resolution every other pass here works at,
@@ -469,6 +474,7 @@ public class SparkPlugin : BaseBTCPayServerPlugin
                 provider.GetRequiredService<StablecoinRouteCache>(),
                 provider.GetRequiredService<ICrossChainValueOracle>(),
                 provider.GetRequiredService<ISparkLedgerStore>(),
+                provider.GetRequiredService<SparkPluginDbContextFactory>(),
                 provider.GetRequiredService<TimeProvider>(),
                 SparkNetworks.ToNBitcoinNetwork(networkProvider.NetworkType) == Network.Main,
                 provider.GetRequiredService<ILogger<StablecoinPaymentService>>());

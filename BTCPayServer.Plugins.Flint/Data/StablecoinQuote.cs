@@ -66,6 +66,14 @@ public class StablecoinQuote
     /// <summary>What the payer's wallet is given: an EIP-681 URI on an EVM chain, the bare address elsewhere.</summary>
     public string PaymentRequest { get; set; } = null!;
 
+    /// <summary>
+    /// The payer's return address, collected at checkout before this quote's deposit address was shown and handed
+    /// to the conversion service with the quote: where a conversion that cannot be completed is sent back. Null when
+    /// the chain did not require one and the payer left it blank. Never shown in full - see
+    /// <see cref="StablecoinRefundAddress.Mask"/>.
+    /// </summary>
+    public string? RefundAddress { get; set; }
+
     /// <summary>The invoice's net due when the quote was made, in the prompt currency (USDC or USDT).</summary>
     public decimal DueAmount { get; set; }
 
@@ -123,6 +131,12 @@ public class StablecoinQuote
 
     /// <summary>When the payment was recorded on the BTCPay invoice. Retried until set.</summary>
     public DateTimeOffset? CreditedAt { get; set; }
+
+    /// <summary>When the last alert email for this quote was sent.</summary>
+    public DateTimeOffset? AlertSentAt { get; set; }
+
+    /// <summary>Alert tier already sent (0 = 5-min uncredited warning, 1 = MatchWindow orphan escalation).</summary>
+    public int? AlertTierSent { get; set; }
 
     /// <summary>The asked amount as a number.</summary>
     public BigInteger Asked => ParseBaseUnits(AskedBaseUnits);

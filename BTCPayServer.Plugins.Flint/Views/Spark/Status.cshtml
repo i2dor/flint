@@ -48,6 +48,15 @@
 
 <partial name="_StatusMessage" />
 
+@if (Model.AlertsEmailMisconfigured)
+{
+    <div class="alert alert-warning mb-3" role="alert">
+        <strong>Alertele nu pot fi trimise: email neconfigurat.</strong>
+        Alertele Flint sunt activate, dar serverul de email nu este configurat.
+        Configurati SMTP in <a href="@Url.Action("EmailSettings", "UIServer")">Server Settings &rarr; Email</a>.
+    </div>
+}
+
 <div class="row">
     <div class="col-xl-8 col-xxl-constrain">
         @if (!Model.WalletRunning)

@@ -146,6 +146,12 @@ namespace BTCPayServer.Plugins.Flint.Migrations
                     b.Property<string>("Id")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("AlertSentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("AlertTierSent")
+                        .HasColumnType("integer");
+
                     b.Property<string>("AskedBaseUnits")
                         .IsRequired()
                         .HasColumnType("text");
@@ -262,6 +268,29 @@ namespace BTCPayServer.Plugins.Flint.Migrations
                         .HasFilter("\"SdkPaymentId\" IS NOT NULL AND \"CreditedAt\" IS NULL");
 
                     b.ToTable("StablecoinQuotes", "BTCPayServer.Plugins.Flint");
+                });
+
+            modelBuilder.Entity("BTCPayServer.Plugins.Flint.Data.StablecoinUnattributedAlert", b =>
+                {
+                    b.Property<string>("SdkPaymentId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("AlertSentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("AlertTierSent")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("StoreId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("SdkPaymentId");
+
+                    b.HasIndex("StoreId", "AlertSentAt")
+                        .HasDatabaseName("IX_StablecoinUnattributedAlerts_StoreId_AlertSentAt");
+
+                    b.ToTable("StablecoinUnattributedAlerts", "BTCPayServer.Plugins.Flint");
                 });
 
             modelBuilder.Entity("BTCPayServer.Plugins.Flint.Data.SweepRecord", b =>

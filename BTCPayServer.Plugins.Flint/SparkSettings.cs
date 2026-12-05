@@ -109,6 +109,12 @@ public class SparkSettings
     /// four has to handle.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Alert configuration. Disabled by default; enable per store in the Spark settings page.
+    /// Coalesce before use, as with <see cref="Sweep"/>.
+    /// </summary>
+    public StablecoinAlertSettings Alerts { get; set; } = new();
+
     public SparkSettings Clone() => new()
     {
         ProtectedMnemonic = ProtectedMnemonic,
@@ -118,7 +124,8 @@ public class SparkSettings
         Sweep = (Sweep ?? new SweepSettings()).Clone(),
         Deposits = (Deposits ?? new SparkDepositSettings()).Clone(),
         StableBalance = (StableBalance ?? new StableBalanceSettings()).Clone(),
-        UnilateralExit = (UnilateralExit ?? new UnilateralExitSettings()).Clone()
+        UnilateralExit = (UnilateralExit ?? new UnilateralExitSettings()).Clone(),
+        Alerts = (Alerts ?? new StablecoinAlertSettings()).Clone(),
     };
 }
 
@@ -957,5 +964,35 @@ public class SweepSettings
         EvmAsset = EvmAsset,
         CrossChainSlippageBps = CrossChainSlippageBps,
         CrossChainMinimumStableUnits = CrossChainMinimumStableUnits
+    };
+}
+
+/// <summary>Per-store configuration for Flint alert emails.</summary>
+public class StablecoinAlertSettings
+{
+    /// <summary>
+    /// When false (default) no alert emails are sent for this store. Set to true in
+    /// Spark Settings to opt in.
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// Optional recipient address. When null the store's or server's configured email is used
+    /// (via BTCPay <c>EmailSenderFactory</c>).
+    /// </summary>
+    public string? AlertEmail { get; set; }
+
+    /// <summary>
+    /// Expected ledger balance in sats. Zero means the ledger must reconcile exactly with the
+    /// SDK balance. Set to a non-zero value for stores where a known historical discrepancy
+    /// exists (e.g. a raw sweep saved before the ledger was introduced).
+    /// </summary>
+    public long ReconciliationBaselineSats { get; set; }
+
+    public StablecoinAlertSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        AlertEmail = AlertEmail,
+        ReconciliationBaselineSats = ReconciliationBaselineSats,
     };
 }

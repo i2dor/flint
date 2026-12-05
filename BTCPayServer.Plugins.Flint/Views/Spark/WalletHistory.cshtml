@@ -314,38 +314,109 @@ else
 }
 
 @* ---- Pending stablecoin conversions ---- *@
-@if (Model.PendingQuotes.Count > 0)
+@{
+    var nowUtc = DateTimeOffset.UtcNow;
+
+    // Settled but invoice not credited: money is in the wallet, BTCPay not updated.
+    var needsAttentionQuotes = Model.PendingQuotes
+        .Where(q => q.SdkPaymentId != null && q.CreditedAt == null)
+        .ToList();
+
+    // Open quotes within the MatchWindow: not yet settled. May be awaiting a first deposit or
+    // mid-conversion (deposit sent, Orchestra converting). The two are indistinguishable from the
+    // DB - PaidBaseUnits / SdkPaymentId are set atomically at settlement, not at deposit arrival.
+    var openQuotes = Model.PendingQuotes
+        .Where(q => q.SdkPaymentId == null)
+        .ToList();
+
+    string ExpectedStr(StablecoinQuote q) => q.DestinationAsset == "BTC"
+        ? ((long)StablecoinQuote.ParseBaseUnits(q.ExpectedReceivedBaseUnits)).ToString("N0", CultureInfo.InvariantCulture) + " sats"
+        : q.ExpectedReceivedBaseUnits + " " + q.DestinationAsset;
+}
+@if (needsAttentionQuotes.Count > 0)
 {
-    <h5 class="mt-4 mb-2">Pending stablecoin conversions</h5>
+    <h5 class="mt-4 mb-2 text-danger">Stablecoin conversions - needs attention</h5>
+    <p class="small text-muted mb-2">Payment received; invoice not yet credited. Check the server logs.</p>
     <div class="table-responsive">
         <table class="table table-sm">
             <thead>
                 <tr>
-                    <th>Created</th>
+                    <th>Settled</th>
                     <th>Asset &amp; Chain</th>
                     <th>Expected (est.)</th>
                     <th>Status</th>
                 </tr>
             </thead>
             <tbody>
-                @foreach (var q in Model.PendingQuotes)
+                @foreach (var q in needsAttentionQuotes)
                 {
                     var dueStr = q.DueAmount.ToString("0.######", CultureInfo.InvariantCulture) +
                                  " " + q.Asset.ToUpperInvariant() +
                                  " · " + SparkLedgerQueryService.ChainDisplayName(q.Chain);
                     <tr>
                         <td>
-                            <span class="spark-ts-utc" data-utc="@q.CreatedAt.ToString("O")">
-                                @q.CreatedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) UTC
+                            <span class="spark-ts-utc" data-utc="@(q.SettledAt?.ToString("O") ?? q.CreatedAt.ToString("O"))">
+                                @(q.SettledAt?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "-") UTC
                             </span>
                         </td>
-                        <td>@dueStr <span class="badge bg-warning-subtle text-warning-emphasis ms-1">est.</span></td>
-                        <td>-</td>
-                        <td><span class="badge bg-warning-subtle text-warning-emphasis">Pending</span></td>
+                        <td>@dueStr</td>
+                        <td>@ExpectedStr(q)</td>
+                        <td><span class="badge bg-danger-subtle text-danger-emphasis">Needs attention</span></td>
                     </tr>
                 }
             </tbody>
         </table>
+    </div>
+}
+@if (openQuotes.Count > 0)
+{
+    <div class="mt-3">
+        <button class="btn btn-sm btn-link p-0 text-muted" type="button"
+                data-bs-toggle="collapse" data-bs-target="#awaitingDepositSection" aria-expanded="false">
+            Awaiting deposit / converting (@openQuotes.Count)
+        </button>
+        <div class="collapse" id="awaitingDepositSection">
+            <div class="table-responsive mt-2">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Created</th>
+                            <th>Asset &amp; Chain</th>
+                            <th>Expected (est.)</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var q in openQuotes)
+                        {
+                            var dueStr = q.DueAmount.ToString("0.######", CultureInfo.InvariantCulture) +
+                                         " " + q.Asset.ToUpperInvariant() +
+                                         " · " + SparkLedgerQueryService.ChainDisplayName(q.Chain);
+                            var isExpired = q.ExpiresAt <= nowUtc;
+                            <tr>
+                                <td>
+                                    <span class="spark-ts-utc" data-utc="@q.CreatedAt.ToString("O")">
+                                        @q.CreatedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) UTC
+                                    </span>
+                                </td>
+                                <td>@dueStr</td>
+                                <td>@ExpectedStr(q)</td>
+                                <td>
+                                    @if (isExpired)
+                                    {
+                                        <span class="badge bg-info-subtle text-info-emphasis">May be converting</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-warning-subtle text-warning-emphasis">Awaiting deposit</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
     </div>
 }
 

@@ -104,7 +104,9 @@ public sealed class PostgresTestDatabase : IAsyncLifetime
                  "{Constants.DatabaseSchema}"."InvoicePaymentHashes",
                  "{Constants.DatabaseSchema}"."InvoiceRecords",
                  "{Constants.DatabaseSchema}"."OutgoingPayments",
+                 "{Constants.DatabaseSchema}"."SparkLedger",
                  "{Constants.DatabaseSchema}"."StablecoinQuotes",
+                 "{Constants.DatabaseSchema}"."StablecoinUnattributedAlerts",
                  "{Constants.DatabaseSchema}"."SweepRecords",
                  "{Constants.DatabaseSchema}"."UnilateralExitRecords";
              """);

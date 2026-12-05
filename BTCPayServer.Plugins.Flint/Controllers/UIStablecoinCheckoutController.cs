@@ -60,7 +60,8 @@ public class UIStablecoinCheckoutController : Controller
         string invoiceId,
         string paymentMethodId,
         [FromForm] string? chain,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromForm] string? refundAddress = null)
     {
         if (string.IsNullOrEmpty(invoiceId)
             || !PaymentMethodId.TryParse(paymentMethodId, out var parsed)
@@ -71,7 +72,7 @@ public class UIStablecoinCheckoutController : Controller
 
         try
         {
-            var result = await _service.QuoteAsync(invoiceId, parsed, chain, cancellationToken);
+            var result = await _service.QuoteAsync(invoiceId, parsed, chain, refundAddress, cancellationToken);
             if (result.NotFound)
                 return NotFound();
             if (result.Quote is not { } quote)

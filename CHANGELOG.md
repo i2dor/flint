@@ -7,6 +7,30 @@ All notable changes to this plugin are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wallet History — Pending stablecoin conversions**: the section now shows exactly the right quotes.
+  - Expired quotes with no deposit and beyond the 48 h SDK match window are hidden (they indicate the
+    payer never sent anything and the SDK has stopped probing).
+  - Quotes expired within the last 48 h are still shown as "May be converting": a deposit sent after
+    the quote's own expiry may still settle because the SDK probes for a matching deposit for
+    `StablecoinPayments.MatchWindow` (48 h) past the quote's expiry.
+  - Settled-but-uncredited quotes (`SdkPaymentId` set, `CreditedAt` null) are now included and shown
+    as "Needs attention" so a stuck BTCPay invoice credit is never silently hidden.
+  - Previously the pending query used a 1-day window constant and filtered on `SdkPaymentId == null`
+    only, which hid settled-uncredited quotes entirely and used a window shorter than the 48 h
+    `MatchWindow` the SDK actually uses.
+
+### Changed
+
+- **Wallet History — Pending stablecoin conversions**: the section is split into two groups.
+  - "Stablecoin conversions - needs attention" (expanded, red): settled quotes whose BTCPay invoice
+    was not yet credited. Check server logs if any appear here.
+  - "Awaiting deposit / converting" (collapsed): open quotes within the 48 h match window. Live quotes
+    carry an "Awaiting deposit" badge; quotes that have passed their own expiry but are within the
+    48 h window carry "May be converting" (a deposit may be in flight).
+  - The "Expected (est.)" column shows the estimated delivery amount from the quote.
+
 ## [1.4.0.2] — 2026-11-22
 
 Wallet History UI polish and two correctness fixes on the live write path.
