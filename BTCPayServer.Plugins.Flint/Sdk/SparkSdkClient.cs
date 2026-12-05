@@ -921,6 +921,7 @@ public sealed class SparkSdkClient : ISparkSdkClient
         SparkCrossChainReceiveRoute route,
         BigInteger amount,
         uint maxSlippageBps,
+        string? refundAddress,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -947,7 +948,10 @@ public sealed class SparkSdkClient : ISparkSdkClient
                     // invoice asks for its price plus the cost of this route.
                     feeMode: CrossChainFeeMode.FeesExcluded,
                     maxSlippageBps: maxSlippageBps,
-                    targetOverpayBps: null)))
+                    targetOverpayBps: null,
+                    // The payer's return address (null where not collected). The provider returns a deposit it cannot
+                    // deliver to it; required for exchange-origin sends. Added at receive in Spark SDK 0.29.0.
+                    refundAddress: refundAddress)))
             .ConfigureAwait(false);
 
         // Asserted rather than assumed: an address with no quote behind it is one no payer should be shown.

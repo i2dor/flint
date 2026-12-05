@@ -391,6 +391,11 @@ public interface ISparkSdkClient : IDisposable
     /// How far the delivery may fall short of the quote before the provider refuses it, in basis points (the SDK
     /// accepts 10–500). Also the drift the SDK tolerates between its own estimate and the provider's firm quote.
     /// </param>
+    /// <param name="refundAddress">
+    /// The payer's address on the route's chain, handed to the provider so a deposit it cannot deliver is returned
+    /// there. Required when the payer sends from an exchange (Spark SDK 0.29.0 field <c>refundAddress</c>); null
+    /// elsewhere.
+    /// </param>
     /// <remarks>
     /// <para>
     /// <b>This persists a provider row that the SDK polls for up to 24 hours past the quote's expiry</b>, whether or
@@ -407,6 +412,7 @@ public interface ISparkSdkClient : IDisposable
         SparkCrossChainReceiveRoute route,
         BigInteger amount,
         uint maxSlippageBps,
+        string? refundAddress,
         CancellationToken cancellationToken = default);
 
     #endregion

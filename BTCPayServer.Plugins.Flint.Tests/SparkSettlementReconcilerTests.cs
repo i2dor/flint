@@ -1179,8 +1179,9 @@ public class SparkSettlementReconcilerTests
             SparkCrossChainReceiveRoute route,
             BigInteger amount,
             uint maxSlippageBps,
+            string? refundAddress,
             CancellationToken cancellationToken = default) =>
-            _inner.ReceiveCrossChainAsync(route, amount, maxSlippageBps, cancellationToken);
+            _inner.ReceiveCrossChainAsync(route, amount, maxSlippageBps, refundAddress, cancellationToken);
 
         public Task<SparkExitQuote> PrepareUnilateralExitAsync(
             ulong feeRateSatPerVbyte,
