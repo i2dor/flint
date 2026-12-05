@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +22,31 @@ public interface IStablecoinStoreConfig
 
     /// <summary>Configures both payment methods (and clears any exclusion), or removes both.</summary>
     Task<bool> SetEnabledAsync(string storeId, bool enabled, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The chains this store does NOT offer for USDC/USDT. A store that has never set a policy gets
+    /// <see cref="StablecoinNetworkPolicy.Default"/> (Ethereum L1 off, everything else on).
+    /// </summary>
+    Task<IReadOnlyCollection<string>> GetDisabledNetworksAsync(string storeId, CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces the store's disabled-network list. An empty list means every network the routes offer is on.</summary>
+    Task SetDisabledNetworksAsync(string storeId, IReadOnlyCollection<string> disabledChains, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Which chains a store does not offer for USDC/USDT, stored per store. Ethereum L1 is disabled by default: its
+/// roughly two-minute quote hold cannot survive L1 confirmation times, so a payment lands after the quote and is
+/// repriced at the rate of the moment (the #8508 incident; #8583 was a separate case, a wrong token sent on Solana). L2s and Solana stay on.
+/// </summary>
+public sealed class StablecoinNetworkPolicy
+{
+    public List<string> DisabledChains { get; set; } = new();
+
+    /// <summary>The policy a store that has never configured one gets: Ethereum L1 off, everything else on.</summary>
+    public static IReadOnlyCollection<string> Default { get; } = new[] { "ethereum" };
+
+    /// <summary>The per-store setting name the policy is stored under.</summary>
+    public const string SettingName = "FlintStablecoinNetworks";
 }
 
 /// <summary>
@@ -95,5 +121,26 @@ public sealed class BTCPayStablecoinStoreConfig : IStablecoinStoreConfig
         store.SetStoreBlob(blob);
         await _storeRepository.UpdateStore(store).ConfigureAwait(false);
         return true;
+    }
+
+    public async Task<IReadOnlyCollection<string>> GetDisabledNetworksAsync(string storeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(storeId);
+        var policy = await _storeRepository
+            .GetSettingAsync<StablecoinNetworkPolicy>(storeId, StablecoinNetworkPolicy.SettingName)
+            .ConfigureAwait(false);
+        // Null: never configured, so the default (Ethereum L1 off). A saved empty list is the operator's "all on".
+        return policy is null ? StablecoinNetworkPolicy.Default : policy.DisabledChains;
+    }
+
+    public async Task SetDisabledNetworksAsync(string storeId, IReadOnlyCollection<string> disabledChains, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(storeId);
+        ArgumentNullException.ThrowIfNull(disabledChains);
+        var policy = new StablecoinNetworkPolicy
+        {
+            DisabledChains = disabledChains.Select(c => c.Trim().ToLowerInvariant()).Where(c => c.Length > 0).Distinct().ToList()
+        };
+        await _storeRepository.UpdateSetting(storeId, StablecoinNetworkPolicy.SettingName, policy).ConfigureAwait(false);
     }
 }
