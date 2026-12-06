@@ -22,6 +22,9 @@ public sealed record StablecoinQuoteResult(StablecoinActiveQuote? Quote, string?
     public static StablecoinQuoteResult Refused(string error) => new(null, error);
 }
 
+/// <summary>A network the conversion service offers, and which of USDC/USDT it carries - for the settings page.</summary>
+public sealed record StablecoinNetworkInfo(string Chain, string ChainName, bool HasUsdc, bool HasUsdt);
+
 /// <summary>What handing a completed receive to the stablecoin path did.</summary>
 public enum StablecoinReceiveOutcome
 {
@@ -270,6 +273,52 @@ public sealed class StablecoinPaymentService
             ? ([], $"No network takes a {asset.Symbol} payment of {due.ToString(CultureInfo.InvariantCulture)} right now.")
             : (networks, null);
     }
+
+    /// <summary>
+    /// Every network the conversion service currently offers for this store, across USDC and USDT, regardless of the
+    /// store's allowlist or any amount - the catalogue the per-store network settings page renders. Never throws for
+    /// an unavailable wallet or provider; that is a reason, not a fault.
+    /// </summary>
+    public async Task<(IReadOnlyList<StablecoinNetworkInfo> Networks, string? Unavailable)> GetAllNetworksAsync(
+        string storeId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(storeId);
+        if (!Available)
+            return ([], "USDC and USDT payments are only available on Bitcoin mainnet.");
+        var sdk = await _runtime.GetSdkClientAsync(storeId).ConfigureAwait(false);
+        if (sdk is null)
+            return ([], "This store's Spark wallet is not running.");
+        var routes = await _routes
+            .GetAsync(storeId, sdk, StablecoinPayments.RouteFetchDeadline, cancellationToken)
+            .ConfigureAwait(false);
+        if (routes is null)
+            return ([], "Spark could not list the networks it can receive from.");
+
+        var networks = routes
+            .Where(route => route.Provider is SparkCrossChainProvider.Orchestra
+                            && route.LandsAsBitcoin
+                            && !string.IsNullOrWhiteSpace(route.Chain)
+                            && StablecoinPayments.NetworkIcon(route.Chain) is not null)
+            .GroupBy(route => route.Chain.ToLowerInvariant())
+            .Select(group => new StablecoinNetworkInfo(
+                group.Key,
+                StablecoinPayments.ChainName(group.Key),
+                group.Any(r => string.Equals(r.Asset, StablecoinPayments.Usdc.Symbol, StringComparison.OrdinalIgnoreCase)),
+                group.Any(r => string.Equals(r.Asset, StablecoinPayments.Usdt.Symbol, StringComparison.OrdinalIgnoreCase))))
+            .OrderBy(n => StablecoinPayments.ChainOrder(n.Chain).Rank)
+            .ThenBy(n => n.ChainName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return networks.Count == 0 ? ([], "No USDC/USDT networks are available right now.") : (networks, null);
+    }
+
+    /// <summary>The chains this store does not offer (allowlist). Default is Ethereum L1 off.</summary>
+    public Task<IReadOnlyCollection<string>> GetDisabledNetworksAsync(string storeId, CancellationToken cancellationToken = default) =>
+        _storeConfig.GetDisabledNetworksAsync(storeId, cancellationToken);
+
+    /// <summary>Replaces the store's disabled-network allowlist. Applies to new quotes; existing quotes are unchanged.</summary>
+    public Task SetDisabledNetworksAsync(string storeId, IReadOnlyCollection<string> disabledChains, CancellationToken cancellationToken = default) =>
+        _storeConfig.SetDisabledNetworksAsync(storeId, disabledChains, cancellationToken);
 
     /// <summary>
     /// The routes a prompt offers: Orchestra's, for exactly this asset, on a network the plugin can show, that can

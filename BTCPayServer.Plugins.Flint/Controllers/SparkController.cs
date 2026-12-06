@@ -570,6 +570,81 @@ public class SparkController : Controller
         return RedirectToAction(nameof(Status), new { storeId });
     }
 
+    /// <summary>
+    /// The per-store page that chooses which networks the store offers for USDC/USDT. Store settings, so store
+    /// permission; a change applies to new quotes only, quotes already created are unchanged.
+    /// </summary>
+    [HttpGet("status/stablecoin-networks")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+    public async Task<IActionResult> StablecoinNetworks([FromRoute] string storeId, CancellationToken cancellationToken)
+    {
+        if (!ResolveStore(storeId, out var store))
+            return NotFound();
+        storeId = store.Id;
+        return View(await BuildStablecoinNetworksViewModel(storeId, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Saves the store's network allowlist. Refuses to turn every network off while USDC/USDT are enabled, and
+    /// computes the disabled set against the real catalogue so a partial or tampered form cannot re-enable one.
+    /// </summary>
+    [HttpPost("status/stablecoin-networks")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+    public async Task<IActionResult> SaveStablecoinNetworks(
+        [FromRoute] string storeId,
+        SparkStablecoinNetworksViewModel model,
+        CancellationToken cancellationToken)
+    {
+        if (!ResolveStore(storeId, out var store))
+            return NotFound();
+        storeId = store.Id;
+
+        var (networks, unavailable) = await _stablecoins.GetAllNetworksAsync(storeId, cancellationToken).ConfigureAwait(false);
+        if (unavailable is not null)
+        {
+            TempData[WellKnownTempData.ErrorMessage] = unavailable;
+            return RedirectToAction(nameof(StablecoinNetworks), new { storeId });
+        }
+
+        var allChains = networks.Select(n => n.Chain).ToList();
+        var enabledChains = (model.Networks ?? new()).Where(n => n.Enabled).Select(n => n.Chain);
+        var disabled = SparkStablecoinNetworksViewModel.DisabledFrom(allChains, enabledChains);
+
+        var stablecoinsOn = await _stablecoins.IsEnabledAsync(storeId, cancellationToken).ConfigureAwait(false);
+        if (stablecoinsOn == true && allChains.Count > 0 && disabled.Count >= allChains.Count)
+        {
+            TempData[WellKnownTempData.ErrorMessage] =
+                "At least one network must stay on while USDC and USDT payments are enabled.";
+            return RedirectToAction(nameof(StablecoinNetworks), new { storeId });
+        }
+
+        await _stablecoins.SetDisabledNetworksAsync(storeId, disabled, cancellationToken).ConfigureAwait(false);
+        TempData[WellKnownTempData.SuccessMessage] =
+            "Network settings saved. New quotes use them immediately; quotes already created are unchanged.";
+        return RedirectToAction(nameof(StablecoinNetworks), new { storeId });
+    }
+
+    private async Task<SparkStablecoinNetworksViewModel> BuildStablecoinNetworksViewModel(
+        string storeId, CancellationToken cancellationToken)
+    {
+        var (networks, unavailable) = await _stablecoins.GetAllNetworksAsync(storeId, cancellationToken).ConfigureAwait(false);
+        var disabled = await _stablecoins.GetDisabledNetworksAsync(storeId, cancellationToken).ConfigureAwait(false);
+        return new SparkStablecoinNetworksViewModel
+        {
+            StoreId = storeId,
+            Unavailable = unavailable,
+            Networks = networks.Select(n => new SparkNetworkToggle
+            {
+                Chain = n.Chain,
+                ChainName = n.ChainName,
+                HasUsdc = n.HasUsdc,
+                HasUsdt = n.HasUsdt,
+                IsEthereumL1 = string.Equals(n.Chain, "ethereum", StringComparison.OrdinalIgnoreCase),
+                Enabled = !disabled.Contains(n.Chain, StringComparer.OrdinalIgnoreCase),
+            }).ToList(),
+        };
+    }
+
     #endregion
 
     #region Sweep

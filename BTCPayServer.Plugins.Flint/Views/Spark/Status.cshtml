@@ -228,6 +228,9 @@
                     @(Model.StablecoinsEnabled ? "Turn off USDC and USDT" : "Accept USDC and USDT")
                 </button>
             </form>
+            <a asp-action="StablecoinNetworks" asp-route-storeId="@Model.StoreId"
+               class="btn btn-link p-0 align-baseline d-block mt-1" id="SparkStablecoinNetworksLink"
+               permission="@Policies.CanModifyStoreSettings">Choose which networks to accept</a>
             @if (Model.SecuritySettings is { } sec)
             {
                 @*

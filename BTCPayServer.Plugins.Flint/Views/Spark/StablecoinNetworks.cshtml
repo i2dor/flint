@@ -1,0 +1,51 @@
+@model SparkStablecoinNetworksViewModel
+@{
+    ViewData.SetLayoutModel(new LayoutModel(SparkNavPages.Spark, "Flint").SetCategory(SparkNavCategory.Id));
+}
+
+<div class="row">
+    <div class="col-xl-8">
+        <h3 class="mb-2">USDC and USDT networks</h3>
+        <p class="text-secondary">
+            Choose which networks this store offers for USDC and USDT. Turning a network off removes it for both
+            tokens. Changes apply to new quotes immediately; quotes already created are not affected.
+        </p>
+
+        @if (Model.Unavailable is { } reason)
+        {
+            <div class="alert alert-warning" id="SparkStablecoinNetworksUnavailable">@reason</div>
+            <a asp-action="Status" asp-route-storeId="@Model.StoreId" class="btn btn-link p-0">Back to Flint</a>
+        }
+        else
+        {
+            <form method="post" asp-action="SaveStablecoinNetworks" asp-route-storeId="@Model.StoreId"
+                  permission="@Policies.CanModifyStoreSettings" id="SparkStablecoinNetworksForm">
+                <div class="list-group mb-3">
+                    @for (var i = 0; i < Model.Networks.Count; i++)
+                    {
+                        <label class="list-group-item d-flex align-items-center gap-2" style="cursor: pointer;">
+                            <input type="hidden" name="Networks[@i].Chain" value="@Model.Networks[i].Chain" />
+                            <input type="checkbox" class="form-check-input mt-0" name="Networks[@i].Enabled" value="true"
+                                   checked="@Model.Networks[i].Enabled" />
+                            <span class="fw-semibold">@Model.Networks[i].ChainName</span>
+                            @if (Model.Networks[i].HasUsdc)
+                            {
+                                <span class="badge bg-light text-dark border">USDC</span>
+                            }
+                            @if (Model.Networks[i].HasUsdt)
+                            {
+                                <span class="badge bg-light text-dark border">USDT</span>
+                            }
+                            @if (Model.Networks[i].IsEthereumL1)
+                            {
+                                <span class="text-secondary small ms-auto">Slow and expensive; late payments are repriced.</span>
+                            }
+                        </label>
+                    }
+                </div>
+                <button type="submit" class="btn btn-primary" id="SparkStablecoinNetworksSave">Save networks</button>
+                <a asp-action="Status" asp-route-storeId="@Model.StoreId" class="btn btn-link">Cancel</a>
+            </form>
+        }
+    </div>
+</div>

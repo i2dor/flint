@@ -7,6 +7,18 @@ All notable changes to this plugin are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-12-06
+
+### Added
+
+- **Per-store network allowlist UI.** A store settings page (Plugins -> Flint ->
+  "Choose which networks to accept") lists every network the conversion service offers
+  for USDC and USDT, with an on/off toggle per network. Turning a network off removes it
+  for both tokens. Ethereum L1 is off by default, labelled "Slow and expensive; late
+  payments are repriced." The page refuses to turn every network off while USDC/USDT are
+  enabled. A change applies to new quotes immediately; quotes already created are
+  unaffected. (The allowlist backend already existed; this exposes it in the UI.)
+
 ## [1.5.0] — 2026-12-05
 
 Breez SDK upgrade that unlocks native stablecoin refunds, plus conversion-failure

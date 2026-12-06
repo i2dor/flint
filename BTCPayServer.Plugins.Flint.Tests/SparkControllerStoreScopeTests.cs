@@ -152,6 +152,8 @@ public class SparkControllerStoreScopeTests
     [InlineData("Stablecoins POST")]
     [InlineData("StablecoinTestAlert POST")]
     [InlineData("SaveSecuritySettings POST")]
+    [InlineData("StablecoinNetworks GET")]
+    [InlineData("SaveStablecoinNetworks POST")]
     [InlineData("Sweep GET")]
     [InlineData("Sweep POST")]
     [InlineData("SweepPreview POST")]
@@ -206,6 +208,9 @@ public class SparkControllerStoreScopeTests
             "StablecoinTestAlert POST" => await h.Mvc.StablecoinTestAlert(VictimStore, ct),
             "SaveSecuritySettings POST" => await h.Mvc.SaveSecuritySettings(
                 VictimStore, new SparkSecuritySettingsViewModel(), ct),
+            "StablecoinNetworks GET" => await h.Mvc.StablecoinNetworks(VictimStore, ct),
+            "SaveStablecoinNetworks POST" => await h.Mvc.SaveStablecoinNetworks(
+                VictimStore, new SparkStablecoinNetworksViewModel(), ct),
             "Sweep GET" => await h.Mvc.Sweep(VictimStore, 0, 25, ct),
             "Sweep POST" => await h.Mvc.Sweep(
                 VictimStore, new SparkSweepViewModel { Settings = new SweepSettingsInput { Enabled = true } }, ct),
