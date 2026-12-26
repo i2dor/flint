@@ -498,6 +498,31 @@ public class SparkServiceEventWiringTests
             "a store's event loop died after one of its events failed");
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task A_timeout_inside_an_event_does_not_end_the_stores_event_loop()
+    {
+        // An HTTP timeout surfaces as a TaskCanceledException that nobody asked for. Taken for teardown, it ended
+        // the store's loop without a word, and event-driven settlement stopped until the next restart.
+        using var h = await StartedAsync(confirmStatusDeadline: null);
+        h.Invoices.Seed(Unpaid(StoreId, Hash));
+        h.Invoices.FailSettleFor.Add(Hash);
+        h.Invoices.FailSettleWith =
+            new TaskCanceledException("the request timed out", new TimeoutException("100 seconds elapsed"));
+
+        Emit(h, StoreId, SparkEventKind.PaymentSucceeded, LightningLeg("timed-out-1", PaymentType.Receive, Hash));
+        await Eventually.True(() => h.Log.AllText.Contains("failed to process a Spark"),
+            "the timeout was not logged as a failed event: the loop took it for its own teardown");
+
+        h.Invoices.FailSettleFor.Clear();
+        h.Invoices.Seed(Unpaid(StoreId, PaymentFixture.KnownPaymentHashVector));
+        Emit(h, StoreId, SparkEventKind.PaymentSucceeded,
+            LightningLeg("after-timeout-1", PaymentType.Receive, PaymentFixture.KnownPaymentHashVector));
+
+        await Eventually.True(
+            () => h.Invoices.Records[PaymentFixture.KnownPaymentHashVector].Status is InvoiceRecordStatus.Paid,
+            "a store's event loop ended after a timeout inside one of its events");
+    }
+
     // ---------------------------------------------------------------------------------------------------
     // Kinds that must do nothing
     // ---------------------------------------------------------------------------------------------------

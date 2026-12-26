@@ -169,26 +169,34 @@ public abstract class StablecoinQuoteStoreContractTests
     }
 
     [Fact]
-    public async Task A_credited_quote_is_listed_for_closing_its_alert_until_the_closing_is_sent()
+    public async Task Quotes_are_listed_by_the_start_of_their_sent_status_credited_or_not()
     {
         var store = await CreateStoreAsync();
-        var alerted = Quote();
-        var quiet = Quote(invoiceId: "invoice-2");
-        await store.AddAsync(alerted, Ct);
+        var open = Quote();
+        var partial = Quote(invoiceId: "invoice-2");
+        var quiet = Quote(invoiceId: "invoice-3");
+        await store.AddAsync(open, Ct);
+        await store.AddAsync(partial, Ct);
         await store.AddAsync(quiet, Ct);
-        await store.TrySettleAsync(alerted.Id, Settlement("pay-1"), Ct);
-        await store.TrySettleAsync(quiet.Id, Settlement("pay-2"), Ct);
-        var from = DateTimeOffset.UtcNow.AddDays(-7);
+        await store.TrySettleAsync(open.Id, Settlement("pay-1"), Ct);
+        await store.TrySettleAsync(partial.Id, Settlement("pay-2"), Ct);
+        await store.TrySettleAsync(quiet.Id, Settlement("pay-3"), Ct);
 
-        await store.MarkConversionSentAsync(alerted.Id, "Uncredited", Ct);
-        Assert.Empty(await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct));
+        await store.MarkConversionSentAsync(open.Id, "Uncredited", Ct);
+        await store.MarkConversionSentAsync(partial.Id, "PartialDue:9712", Ct);
+        await store.TryMarkCreditedAsync(partial.Id, DateTimeOffset.UtcNow, Ct);
 
-        await store.TryMarkCreditedAsync(alerted.Id, DateTimeOffset.UtcNow, Ct);
-        await store.TryMarkCreditedAsync(quiet.Id, DateTimeOffset.UtcNow, Ct);
-        Assert.Equal([alerted.Id], (await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct)).Select(q => q.Id).ToArray());
+        Assert.Equal([open.Id], (await store.ListWithSentStatusPrefixAsync("Uncredited", 10, Ct)).Select(q => q.Id).ToArray());
+        Assert.Equal([partial.Id], (await store.ListWithSentStatusPrefixAsync("PartialDue:", 10, Ct)).Select(q => q.Id).ToArray());
 
-        await store.MarkConversionSentAsync(alerted.Id, "UncreditedResolved", Ct);
-        Assert.Empty(await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct));
+        // Credited, the open alert is still listed: closing it is what the listing is for.
+        await store.TryMarkCreditedAsync(open.Id, DateTimeOffset.UtcNow, Ct);
+        Assert.Single(await store.ListWithSentStatusPrefixAsync("Uncredited", 10, Ct));
+
+        await store.MarkConversionSentAsync(open.Id, "Closed:credited", Ct);
+        await store.MarkConversionSentAsync(partial.Id, "PartialSent:9712", Ct);
+        Assert.Empty(await store.ListWithSentStatusPrefixAsync("Uncredited", 10, Ct));
+        Assert.Empty(await store.ListWithSentStatusPrefixAsync("PartialDue:", 10, Ct));
     }
 
     [Fact]

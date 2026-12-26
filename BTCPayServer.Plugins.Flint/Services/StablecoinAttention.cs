@@ -33,10 +33,16 @@ public sealed record StablecoinUnattributedArrival(
     DateTimeOffset ArrivedAt);
 
 /// <summary>A settled USDC/USDT payment whose invoice credit has not landed.</summary>
+/// <param name="Amount">What the credit will be; with <paramref name="Valued"/>, the most it can be.</param>
+/// <param name="Valued">
+/// The live price decides the credit (a sats delivery short of its estimate, or settled after its quote's life), so it
+/// may be less than <paramref name="Amount"/>.
+/// </param>
 public sealed record StablecoinUncreditedPayment(
     string InvoiceId,
     string Asset,
     string ChainName,
     string Amount,
     string SdkPaymentId,
-    DateTimeOffset SettledAt);
+    DateTimeOffset SettledAt,
+    bool Valued = false);

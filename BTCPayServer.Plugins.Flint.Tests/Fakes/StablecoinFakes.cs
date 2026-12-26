@@ -185,16 +185,15 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
                 .ToList());
     }
 
-    public Task<IReadOnlyList<StablecoinQuote>> ListCreditedWithSentStatusAsync(
-        string sentStatus,
-        DateTimeOffset creditedFrom,
+    public Task<IReadOnlyList<StablecoinQuote>> ListWithSentStatusPrefixAsync(
+        string prefix,
         int limit,
         CancellationToken cancellationToken = default)
     {
         lock (_gate)
             return Task.FromResult<IReadOnlyList<StablecoinQuote>>(Quotes
-                .Where(q => q.LastSentStatus == sentStatus && q.CreditedAt is not null && q.CreditedAt >= creditedFrom)
-                .OrderBy(q => q.CreditedAt)
+                .Where(q => q.LastSentStatus is not null && q.LastSentStatus.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderBy(q => q.SettledAt)
                 .Take(limit)
                 .Select(Copy)
                 .ToList());
@@ -273,6 +272,7 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
         public required string Id { get; init; }
         public required string StoreId { get; init; }
         public bool Payable { get; set; } = true;
+        public bool Settled { get; set; }
         public decimal Due { get; set; }
         public Dictionary<PaymentMethodId, StablecoinPromptDetails> Prompts { get; } = [];
         public Dictionary<PaymentMethodId, (string? Destination, decimal Fee)> Shown { get; } = [];
@@ -334,7 +334,7 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
 
         invoice.Prompts.TryGetValue(paymentMethodId, out var details);
         return Task.FromResult<StablecoinInvoice?>(new StablecoinInvoice(
-            invoice.Id, invoice.StoreId, invoice.Payable && details is not null, invoice.Due, details));
+            invoice.Id, invoice.StoreId, invoice.Payable && details is not null, invoice.Due, details, invoice.Settled));
     }
 
     public Task AddInvoiceLogAsync(string invoiceId, string message, CancellationToken cancellationToken = default)
@@ -478,4 +478,19 @@ public sealed class StablecoinHarness
     public FakeCrossChainValueOracle Oracle { get; } = new() { BtcUsd = 100_000m };
     public CapturingLogger<StablecoinPaymentService> Log { get; }
     public StablecoinPaymentService Service { get; }
+}
+
+/// <summary>An <see cref="IStablecoinAlertState"/> held in memory; share one instance to model a restart.</summary>
+public sealed class InMemoryStablecoinAlertState : IStablecoinAlertState
+{
+    public DateTimeOffset? AlertsSince { get; set; }
+
+    public Task<DateTimeOffset?> GetAlertsSinceAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(AlertsSince);
+
+    public Task SetAlertsSinceAsync(DateTimeOffset since, CancellationToken cancellationToken = default)
+    {
+        AlertsSince = since;
+        return Task.CompletedTask;
+    }
 }

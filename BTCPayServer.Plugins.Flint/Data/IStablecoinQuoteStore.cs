@@ -79,6 +79,10 @@ public interface IStablecoinQuoteStore
     /// Records that the collector acknowledged the alert for <paramref name="status"/> (a 2xx), so later polls stop
     /// retrying its send. Separate from the last-alerted status, which only tracks the once-written invoice log.
     /// </summary>
+    /// <remarks>
+    /// The payment alerts also write a status still due here (<see cref="Services.StablecoinConversionAlert.PartialDuePrefix"/>),
+    /// so a part-paid credit is alerted by the alert task, after a restart too, rather than from the credit path.
+    /// </remarks>
     Task MarkConversionSentAsync(
         string quoteId,
         string status,
@@ -107,12 +111,11 @@ public interface IStablecoinQuoteStore
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Credited quotes, credited at or after <paramref name="creditedFrom"/>, whose last acknowledged alert is
-    /// <paramref name="sentStatus"/>, oldest credit first: the uncredited alerts whose closing message is still due.
+    /// Quotes whose sent status starts with <paramref name="prefix"/>, credited or not and however old, oldest
+    /// settlement first: the payment alerts still open or still due.
     /// </summary>
-    Task<IReadOnlyList<StablecoinQuote>> ListCreditedWithSentStatusAsync(
-        string sentStatus,
-        DateTimeOffset creditedFrom,
+    Task<IReadOnlyList<StablecoinQuote>> ListWithSentStatusPrefixAsync(
+        string prefix,
         int limit,
         CancellationToken cancellationToken = default);
 

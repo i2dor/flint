@@ -6,13 +6,13 @@ using Microsoft.Extensions.Logging;
 namespace BTCPayServer.Plugins.Flint.Services;
 
 /// <summary>
-/// Alerts the merchant to USDC/USDT payments that reached the wallet but are on no invoice, and closes each alert
-/// once the payment is credited (<see cref="IStablecoinConversionReporter.ReportUncreditedPaymentsAsync"/>).
+/// Alerts the merchant to USDC/USDT payments that do not complete their order: on no invoice yet, or recorded as a
+/// part-payment (<see cref="IStablecoinConversionReporter.ReportUncreditedPaymentsAsync"/>).
 /// </summary>
 /// <remarks>
-/// Its own periodic task rather than a step of <see cref="StablecoinReconciliationTask"/>: the credit pass never
-/// waits on the collector, so a collector that is slow or down cannot hold a credit back. It reads what the credit
-/// pass left behind in the quote table and nothing else.
+/// Its own periodic task rather than a step of <see cref="StablecoinReconciliationTask"/>: the credit pass does not
+/// wait on the collector for these alerts. It reads what the credit pass left behind in the quote table, and the
+/// invoice state for an alert still open.
 /// </remarks>
 public class StablecoinUncreditedAlertTask : IPeriodicTask
 {
@@ -37,6 +37,6 @@ public class StablecoinUncreditedAlertTask : IPeriodicTask
 
         var sent = await _reporter.ReportUncreditedPaymentsAsync(cancellationToken).ConfigureAwait(false);
         if (sent > 0)
-            _logger.LogInformation("Sent {Sent} alert(s) about USDC/USDT payments in the wallet but not on their invoice", sent);
+            _logger.LogInformation("Sent {Sent} alert(s) about USDC/USDT payments that do not complete their order", sent);
     }
 }

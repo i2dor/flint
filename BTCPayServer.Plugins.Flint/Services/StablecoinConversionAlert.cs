@@ -114,16 +114,47 @@ public static class StablecoinConversionAlert
     public const string TypeUncredited = "stablecoin_payment_uncredited";
 
     /// <summary>
-    /// The collector event type closing a <see cref="TypeUncredited"/> alert once the payment is on its invoice, so a
-    /// critical alert is not left open. Sent as warning, which the collector relays in its next grouped message.
+    /// The collector event type closing a <see cref="TypeUncredited"/> alert: the payment was credited, the invoice
+    /// was settled or removed by a person, or the retry gave up after its horizon. Sent as warning, which the
+    /// collector relays in its next grouped message.
     /// </summary>
-    public const string TypeUncreditedResolved = "stablecoin_payment_uncredited_resolved";
+    public const string TypeUncreditedClosed = "stablecoin_payment_uncredited_closed";
 
-    /// <summary>The sent status recorded once <see cref="TypeUncredited"/> was acknowledged, so it goes out once.</summary>
+    /// <summary>
+    /// The collector event type for a payment credited below its ask because it was valued (at the live price, or
+    /// by its delivery against the estimate) rather than measured: the order does not complete on its own. Sent as
+    /// critical.
+    /// </summary>
+    public const string TypePartialCredit = "stablecoin_payment_credited_partially";
+
+    /// <summary>
+    /// The collector event type for the first pass after alerting is set up: the payments already waiting are
+    /// counted in one message instead of each raising a critical alert.
+    /// </summary>
+    public const string TypeAlertsStarted = "stablecoin_payment_alerts_started";
+
+    /// <summary>The sent status of an open <see cref="TypeUncredited"/> alert. No other status starts with it.</summary>
     public const string UncreditedStatus = "Uncredited";
 
-    /// <summary>The sent status recorded once <see cref="TypeUncreditedResolved"/> was acknowledged.</summary>
-    public const string UncreditedResolvedStatus = "UncreditedResolved";
+    /// <summary>The prefix of the sent status once a <see cref="TypeUncreditedClosed"/> was acknowledged, then the reason.</summary>
+    public const string ClosedPrefix = "Closed:";
+
+    /// <summary>The prefix of a partial credit whose alert is still due, then the credit in basis points of the ask.</summary>
+    public const string PartialDuePrefix = "PartialDue:";
+
+    /// <summary>The prefix once a <see cref="TypePartialCredit"/> was acknowledged, then the credit in basis points.</summary>
+    public const string PartialSentPrefix = "PartialSent:";
+
+    /// <summary>
+    /// Whether <paramref name="sentStatus"/> belongs to these payment alerts rather than to a conversion alert, so a
+    /// payment already alerted, closed or reported as part-paid is not alerted as uncredited again.
+    /// </summary>
+    public static bool IsPaymentAlertStatus(string? sentStatus) =>
+        sentStatus is not null
+        && (sentStatus == UncreditedStatus
+            || sentStatus.StartsWith(ClosedPrefix, StringComparison.Ordinal)
+            || sentStatus.StartsWith(PartialDuePrefix, StringComparison.Ordinal)
+            || sentStatus.StartsWith(PartialSentPrefix, StringComparison.Ordinal));
 
     /// <summary>
     /// An identifier cut to its first and last four characters: enough to find the invoice on the Flint page or in
@@ -133,10 +164,10 @@ public static class StablecoinConversionAlert
         id.Length <= 8 ? id : $"{id[..4]}...{id[^4..]}";
 
     /// <summary>
-    /// The dedup key for the uncredited alerts: <c>flint:{fingerprint}:{status}</c>, the quote id replaced by the
+    /// The dedup key for the payment alerts: <c>flint:{fingerprint}:{status}</c>, the quote id replaced by the
     /// first 16 hex digits of its SHA-256, so the collector stores no identifier it could be looked up by.
     /// </summary>
-    public static string UncreditedDedup(string quoteId, string status) =>
+    public static string PaymentAlertDedup(string quoteId, string status) =>
         Dedup(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(quoteId)))[..16].ToLowerInvariant(), status);
 
     /// <summary>

@@ -10,8 +10,9 @@ All notable changes to this plugin are recorded here. The format follows
 ## [101.4.1.1] — 2026-12-26
 
 The money and stability fixes of upstream 1.4.1, brought onto 1.5.0 without changing the Breez Spark SDK
-(0.28.6) or the BTCPay Server build (2.4.7) it runs on. No new setting, no database migration: rolling
-back is the previous plugin directory alone.
+(0.28.6) or the BTCPay Server build (2.4.7) it runs on. No new setting and no database migration; one
+internal row in BTCPay's settings table records when the payment alerts started. Rolling back is the
+previous plugin directory alone: the older build does not read that row.
 
 ### Changed
 
@@ -23,18 +24,36 @@ back is the previous plugin directory alone.
 
 ### Added
 
-- **Alert for USDC/USDT payments in the wallet but not on their invoice.** A payment still uncredited
-  15 minutes after it arrived is sent once, as critical, to the monitoring collector (Telegram), naming
-  the store, the amount, how long it has waited and the invoice id cut to its first and last four
-  characters. Once the payment is credited a closing message follows, also once. It runs as its own
-  periodic task, so a collector that is slow or down never holds a credit back, and what was sent is
-  kept in the quote table, so a restart does not send it again. Needs the plugin's collector settings,
-  as the conversion alerts do.
+- **Alerts for USDC/USDT payments that do not complete their order**, sent to the monitoring collector
+  (Telegram) with the store, the amount asked, how long ago the payment arrived and the invoice id cut to
+  its first and last four characters; no address, whole id or payer detail. Needs the plugin's collector
+  settings, as the conversion alerts do.
+  - A payment in the wallet but still not on its invoice 15 minutes after it arrived: once, as critical.
+    A closing message follows, once, when it is credited, when its invoice is settled by hand in BTCPay,
+    or when the retry gives up after 7 days.
+  - A payment recorded below its ask because it was valued at the live price rather than measured: once,
+    as critical, with the share credited. Such an order does not complete on its own.
+  - The first pass after installing counts the payments already waiting in one message and alerts none of
+    them one by one.
+  - The alerts run as their own periodic task, never on the credit path: at most 10 messages a pass, and a
+    pass ends at the first send the collector does not take, timeouts included, to go on a minute later.
+    What was sent is kept in the quote table, so a restart does not send it again.
+- The Flint page lists a waiting payment that the live price will decide as "up to" its ask, since it may
+  be recorded as a part-payment.
+
+### Fixed (this fork)
+
+- A timeout inside a wallet event (an HTTP call that gives up surfaces as a cancellation) no longer ends
+  that store's event loop; it is logged as a failed event and the next event is processed. Only the
+  loop's own shutdown ends it. A collector timeout no longer escapes the conversion alerts either.
+- A payment valued at the live price keeps the price of its first valuation when its credit is retried,
+  so a credit that lands late is not judged by a later price.
 
 ### Fixed (from upstream 1.4.1)
 
-- A payment arriving after its USDC/USDT quote expired is valued at the live price at arrival instead of
-  being credited as the quote honoured; the quote's life is judged at settlement.
+- A payment arriving after its USDC/USDT quote expired is valued at the live price instead of being
+  credited as the quote honoured; the quote's life is judged at settlement. The price is read when the
+  payment is first credited, normally seconds after it arrives, not at the moment it arrived.
 - A part-payment is charged its share of the quote's network cost, not the whole cost on top of it.
 - A quote answer that crossed a USDC/USDT switch at checkout is no longer shown under the other coin.
 - A refused sweep no longer reserves a fresh deposit address on every pass; the cross-chain value guard

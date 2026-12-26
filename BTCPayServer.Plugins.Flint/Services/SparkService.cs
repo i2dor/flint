@@ -2823,15 +2823,19 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
                         {
                             await handler(envelope).ConfigureAwait(false);
                         }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        catch (Exception ex) when (!_consumerCts.IsCancellationRequested)
                         {
                             // One bad event must not kill this store's loop; killing it would silently stop
-                            // event-driven settlement for the store until the next reconciliation pass.
+                            // event-driven settlement for the store until the next reconciliation pass. That
+                            // includes a cancellation this loop did not ask for: an HTTP timeout (a slow alert
+                            // collector, a rate provider) surfaces as a TaskCanceledException, and letting it
+                            // through ended the loop as though the store were being torn down.
                             logger.LogError(ex,
                                 "Store {StoreId}: failed to process a Spark {Kind} event", StoreId, envelope.Kind);
                         }
-                        // Cancellation from teardown is not an event failure: it falls through to the
-                        // outer catch, rather than an error line per drained event.
+                        // Cancellation from teardown is not an event failure: with this loop's own token
+                        // cancelled it falls through to the outer catch, rather than an error line per drained
+                        // event.
                     }
                 }
                 catch (OperationCanceledException)

@@ -41,6 +41,9 @@ public sealed class InMemoryInvoiceRecordStore : IInvoiceRecordStore
     /// </remarks>
     public HashSet<string> FailSettleFor { get; } = [];
 
+    /// <summary>What a settle in <see cref="FailSettleFor"/> throws; an <see cref="InvalidOperationException"/> when unset.</summary>
+    public Exception? FailSettleWith { get; set; }
+
     /// <summary>
     /// Thrown by <see cref="ListForReconciliationAsync"/> when set, to exercise the reconciler's isolation of
     /// the two walks.
@@ -172,7 +175,7 @@ public sealed class InMemoryInvoiceRecordStore : IInvoiceRecordStore
         ArgumentException.ThrowIfNullOrEmpty(sdkPaymentId);
         ArgumentOutOfRangeException.ThrowIfNegative(amountReceivedMsat);
         if (FailSettleFor.Contains(paymentHash))
-            throw new InvalidOperationException($"settle failure injected for {paymentHash}");
+            throw FailSettleWith ?? new InvalidOperationException($"settle failure injected for {paymentHash}");
 
         lock (_gate)
         {

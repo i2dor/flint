@@ -978,7 +978,7 @@ public sealed class StablecoinPaymentService
             if (quote is not null)
                 await _reporter.ObserveAsync(storeId, quote, conversion, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Store {StoreId}: stablecoin conversion alert failed for payment {SdkPaymentId}",
                 storeId, payment.SdkPaymentId);
@@ -1152,10 +1152,20 @@ public sealed class StablecoinPaymentService
         var settledAt = quote.SettledAt ?? now;
         if (NeedsLivePrice(quote, settledAt))
         {
-            // USD for the coin: the plugin prices USDC and USDT at par with it (see StablecoinRateRules).
-            usdPerSat = await _valueOracle
-                .TryGetSatoshiMidValueAsync(quote.StoreId, "USD", cancellationToken)
-                .ConfigureAwait(false);
+            // USD for the coin: the plugin prices USDC and USDT at par with it (see StablecoinRateRules). The price
+            // of the first valuation, when there was one, so a retry does not move it (see _firstValuation).
+            if (_firstValuation.TryGetValue(quote.Id, out var first))
+            {
+                usdPerSat = first;
+            }
+            else
+            {
+                usdPerSat = await _valueOracle
+                    .TryGetSatoshiMidValueAsync(quote.StoreId, "USD", cancellationToken)
+                    .ConfigureAwait(false);
+                if (usdPerSat is { } read)
+                    _firstValuation.TryAdd(quote.Id, read);
+            }
             if (usdPerSat is null && now - (quote.SettledAt ?? now) < LivePriceWait)
             {
                 _logger.Log(CreditFailureLevel(quote.Id),
@@ -1236,7 +1246,10 @@ public sealed class StablecoinPaymentService
                     "Store {StoreId}: recorded {Value} {Asset} (network cost {Fee}) on invoice {InvoiceId}",
                     quote.StoreId, value, quote.Asset, fee, quote.InvoiceId);
                 var creditedAt = _time.GetUtcNow();
+                _firstValuation.TryRemove(quote.Id, out _);
                 await _quotes.TryMarkCreditedAsync(quote.Id, creditedAt, cancellationToken).ConfigureAwait(false);
+                if (feeScalesWithShare)
+                    await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     await _ledger.AppendAsync(new SparkLedgerEntry
@@ -1273,6 +1286,7 @@ public sealed class StablecoinPaymentService
                 return StablecoinReceiveOutcome.Credited;
 
             case StablecoinCreditOutcome.AlreadyRecorded:
+                _firstValuation.TryRemove(quote.Id, out _);
                 await _quotes.TryMarkCreditedAsync(quote.Id, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
                 return StablecoinReceiveOutcome.AlreadyCredited;
 
@@ -1284,6 +1298,45 @@ public sealed class StablecoinPaymentService
                     quote.StoreId, quote.Asset, paymentId, value, quote.InvoiceId, outcome,
                     CreditRetryHorizon.TotalDays);
                 return StablecoinReceiveOutcome.CreditFailed;
+        }
+    }
+
+    /// <summary>
+    /// The live price each payment was first valued at, reused by every retry of its credit, so a credit that lands
+    /// late — a failed write retried, a price that could not be read at first — is not judged by a later price.
+    /// </summary>
+    /// <remarks>
+    /// The first valuation is made when the payment is first seen: on its completion event, or on the reconciliation
+    /// pass after it when the event was dropped. That is as close to its arrival as a price can be read here: BTCPay
+    /// keeps no rate history, the provider does not report the rate it converted at, and keeping one in the quote
+    /// table would need a migration. In memory only, so after a restart a payment still waiting is valued at the
+    /// price of its next attempt. Dropped once the payment is on its invoice.
+    /// </remarks>
+    private readonly ConcurrentDictionary<string, decimal> _firstValuation = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Marks a credit that is a share of the ask, because the payment was valued rather than measured, for its
+    /// alert (<see cref="IStablecoinConversionReporter.ReportUncreditedPaymentsAsync"/>): the payer may have paid in
+    /// full and the order will not complete on its own. A database write, never a send, so the credit path does not
+    /// wait on the collector; a failure is logged and does not touch the credit already recorded.
+    /// </summary>
+    private async Task MarkPartialCreditAsync(StablecoinQuote quote, BigInteger paid, CancellationToken cancellationToken)
+    {
+        var bps = quote.Asked > BigInteger.Zero ? (int)((paid * 10_000 + quote.Asked / 2) / quote.Asked) : 0;
+        _logger.LogWarning(
+            "Store {StoreId}: the {Asset} payment for invoice {InvoiceId} was valued at {Percent:0.00}% of its ask and "
+            + "recorded as a part-payment; the order will not complete on its own",
+            quote.StoreId, quote.Asset, quote.InvoiceId, bps / 100m);
+        try
+        {
+            await _quotes
+                .MarkConversionSentAsync(quote.Id, StablecoinConversionAlert.PartialDuePrefix + bps.ToString(CultureInfo.InvariantCulture), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Store {StoreId}: could not mark the part-paid {Asset} credit for invoice {InvoiceId} for its alert",
+                quote.StoreId, quote.Asset, quote.InvoiceId);
         }
     }
 
@@ -1419,18 +1472,27 @@ public sealed class StablecoinPaymentService
             if (count == 0)
                 return new StablecoinAttention(arrivals, [], 0);
 
-            var noticeBefore = _time.GetUtcNow() - UncreditedNoticeAfter;
+            var now = _time.GetUtcNow();
+            var noticeBefore = now - UncreditedNoticeAfter;
             var uncredited = (await _quotes
                     .ListUncreditedAsync(storeId, DateTimeOffset.MinValue, MaxRememberedPerStore, cancellationToken)
                     .ConfigureAwait(false))
                 .Where(q => q.SettledAt is { } at && at < noticeBefore)
-                .Select(q => new StablecoinUncreditedPayment(
-                    q.InvoiceId,
-                    q.Asset,
-                    StablecoinPayments.ChainName(q.Chain),
-                    StablecoinAmounts.Format(CreditedBaseUnits(q), q.Decimals),
-                    q.SdkPaymentId!,
-                    q.SettledAt!.Value))
+                .Select(q =>
+                {
+                    // A delivery the live price decides may be credited at most its ask; any other is credited
+                    // exactly what it will be, judged at its own settlement as the credit is.
+                    var valued = NeedsLivePrice(q, q.SettledAt!.Value);
+                    var amount = valued ? q.Asked : CreditedBaseUnits(q, null, q.SettledAt, out _);
+                    return new StablecoinUncreditedPayment(
+                        q.InvoiceId,
+                        q.Asset,
+                        StablecoinPayments.ChainName(q.Chain),
+                        StablecoinAmounts.Format(amount, q.Decimals),
+                        q.SdkPaymentId!,
+                        q.SettledAt!.Value,
+                        valued);
+                })
                 .ToList();
             // The count covers what the list, bounded, leaves out; below the bound the list is the count.
             return new StablecoinAttention(arrivals, uncredited, count > MaxRememberedPerStore ? count : uncredited.Count);

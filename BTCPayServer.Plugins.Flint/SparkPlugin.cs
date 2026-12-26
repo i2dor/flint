@@ -468,6 +468,7 @@ public class SparkPlugin : BaseBTCPayServerPlugin
             provider.GetRequiredService<IHttpClientFactory>(),
             provider.GetRequiredService<IStablecoinInvoiceGateway>(),
             provider.GetRequiredService<IStablecoinQuoteStore>(),
+            new BTCPayStablecoinAlertState(provider.GetRequiredService<BTCPayServer.Services.SettingsRepository>),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<ILogger<StablecoinConversionReporter>>()));
         services.AddSingleton(provider =>

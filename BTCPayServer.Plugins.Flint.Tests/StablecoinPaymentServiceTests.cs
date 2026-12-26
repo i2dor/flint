@@ -950,21 +950,24 @@ public class StablecoinPaymentServiceTests
     }
 
     [Fact]
-    public async Task A_delivery_within_the_quotes_life_is_still_credited_as_asked_however_short()
+    public async Task A_delivery_short_within_its_slippage_inside_the_quotes_life_is_credited_as_asked()
     {
         // The counterpart: the estimate is still the evidence while the quote is alive — a payer who pays
-        // promptly and whose deposit the provider under-delivers on does not get revalued against a price
-        // blip, and NeedsLivePrice does not put ordinary settlements behind the rate provider at all.
+        // promptly and whose deposit the provider under-delivers on, within the quote's slippage, does not get
+        // revalued against a price blip, and NeedsLivePrice does not put ordinary settlements behind the rate
+        // provider at all.
         var time = new StubTimeProvider(DateTimeOffset.UtcNow);
         var setup = Create(time: time);
         var invoice = Invoice(setup);
         var shown = await QuoteOk(setup, "base");
         var sdkQuote = SdkQuoteFor(setup, shown);
+        setup.Harness.Oracle.BtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m * 0.85m;
 
-        // A full deposit, delivered inside the quote's life — the fake's quotes live two minutes.
+        // A full deposit, delivered 0.5% short of the estimate inside the quote's life — the fake's quotes live
+        // two minutes, and the slippage allowed is 1%.
         var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
             sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
-            delivered: sdkQuote.ExpectedReceivedAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount * 995 / 1000,
             at: setup.Harness.Time.GetUtcNow());
 
         Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
@@ -973,6 +976,91 @@ public class StablecoinPaymentServiceTests
             decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture),
             Assert.Single(invoice.Payments).Value);
         Assert.Empty(setup.Harness.Oracle.Calls);
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+    }
+
+    [Fact]
+    public async Task An_honest_late_payer_on_a_falling_price_is_credited_as_a_part_payment_and_marked_for_its_alert()
+    {
+        // The payer sent the whole deposit, but after the quote's life; bitcoin fell 3% meanwhile and the provider
+        // delivered the estimated sats. Worth 97% of the due, it is recorded as a part-payment: the order does not
+        // complete on its own, so it must reach a person.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        time.Advance(TimeSpan.FromHours(1));
+        setup.Harness.Oracle.BtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m * 0.97m;
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        var asked = StablecoinAmounts.ToBaseUnits(
+            decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture), 6);
+        Assert.Equal(StablecoinAmounts.FromBaseUnits(asked * 97 / 100, 6, 6), Assert.Single(invoice.Payments).Value);
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+    }
+
+    [Fact]
+    public async Task A_retried_credit_keeps_the_price_it_was_first_valued_at()
+    {
+        // Valued in full when it was first seen, the write failed; by the retry bitcoin had fallen 10%. A credit
+        // that lands late must not be judged by the later price.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var quoteBtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m;
+        time.Advance(TimeSpan.FromHours(1));
+        setup.Harness.Oracle.BtcUsd = quoteBtcUsd;
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        setup.Invoices.FailPaymentsWith = new InvalidOperationException("database unavailable");
+        Assert.Equal(StablecoinReceiveOutcome.CreditFailed, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        setup.Invoices.FailPaymentsWith = null;
+        setup.Harness.Oracle.BtcUsd = quoteBtcUsd * 0.90m;
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(1, await setup.Service.ReconcileAsync(Ct));
+
+        Assert.Equal(
+            decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture),
+            Assert.Single(invoice.Payments).Value);
+        Assert.Single(setup.Harness.Oracle.Calls);
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+    }
+
+    [Fact]
+    public async Task A_waiting_payment_the_live_price_decides_is_listed_as_at_most_its_ask()
+    {
+        // Shown as the ask in full, the list read as a payment about to complete its order; the credit may be a
+        // part-payment once the price is read.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        time.Advance(TimeSpan.FromHours(1));
+        setup.Harness.Oracle.Unavailable = true;
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+        Assert.Equal(StablecoinReceiveOutcome.CreditFailed, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        time.Advance(StablecoinPaymentService.UncreditedNoticeAfter + TimeSpan.FromMinutes(1));
+
+        var waiting = Assert.Single((await setup.Service.GetAttentionAsync(StoreId, Ct)).Uncredited);
+
+        Assert.True(waiting.Valued);
+        Assert.Equal(shown.Amount, waiting.Amount);
     }
 
     [Theory]

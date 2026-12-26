@@ -78,9 +78,13 @@
                 @foreach (var payment in attention.Uncredited)
                 {
                     <li>
-                        @payment.Amount @payment.Asset on @payment.ChainName for invoice
+                        @(payment.Valued ? "Up to " : "")@payment.Amount @payment.Asset on @payment.ChainName for invoice
                         <a href="@InvoiceLink(payment.InvoiceId)" class="alert-link">@payment.InvoiceId</a>,
                         @payment.SettledAt.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture).
+                        @if (payment.Valued)
+                        {
+                            <span class="text-secondary">Valued at the live BTC price when it is recorded, so it may be credited as a part-payment.</span>
+                        }
                     </li>
                 }
             </ul>

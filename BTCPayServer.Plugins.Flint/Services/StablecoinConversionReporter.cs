@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Flint.Data;
 using BTCPayServer.Plugins.Flint.Sdk;
 using Microsoft.Extensions.Logging;
@@ -32,15 +34,24 @@ public interface IStablecoinConversionReporter
     Task<bool> SendTestAlertAsync(string storeId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// One pass over the USDC/USDT payments that reached the wallet but are on no invoice. Each one still uncredited
-    /// <see cref="StablecoinPaymentService.UncreditedNoticeAfter"/> after it settled is sent once as critical; once
-    /// it is credited, a closing message follows, also once. Returns how many messages the collector took.
+    /// One pass of the payment alerts. A payment credited below its ask because it was valued rather than measured
+    /// is sent once as critical. A payment still on no invoice <see cref="StablecoinPaymentService.UncreditedNoticeAfter"/>
+    /// after it settled is sent once as critical, and closed once: when it is credited, when a person settles or
+    /// removes its invoice, or when the retry gives up after its horizon. Returns how many messages the collector took.
     /// </summary>
     /// <remarks>
-    /// Run by <see cref="StablecoinUncreditedAlertTask"/>, its own periodic task, and never from the credit path: a
-    /// collector that is slow or down holds this pass, not a credit. The first failed send ends the pass, so a
-    /// collector that is down costs one timeout per pass; what was not sent is sent on a later pass. What was sent
-    /// is recorded in the quote table, so a restart sends nothing twice. Never throws.
+    /// <para>
+    /// The first pass after alerting is set up sends one message counting the payments already waiting, and alerts
+    /// none of them one by one; the moment it was acknowledged is kept (<see cref="IStablecoinAlertState"/>), so a
+    /// restart does not count them again.
+    /// </para>
+    /// <para>
+    /// Run by <see cref="StablecoinUncreditedAlertTask"/>, its own periodic task, and never from the credit path. At
+    /// most <see cref="StablecoinConversionReporter.MaxAlertsPerPass"/> messages a pass, and the first failed send
+    /// ends it, so a collector that is down costs one timeout a pass; what was not sent goes on a later pass. What
+    /// was sent is recorded in the quote table, so a restart sends nothing twice. Never throws unless
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </para>
     /// </remarks>
     Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default);
 }
@@ -55,6 +66,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IStablecoinInvoiceGateway _invoices;
     private readonly IStablecoinQuoteStore _quotes;
+    private readonly IStablecoinAlertState _alertState;
     private readonly TimeProvider _time;
     private readonly ILogger<StablecoinConversionReporter> _logger;
 
@@ -63,6 +75,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         IHttpClientFactory httpClientFactory,
         IStablecoinInvoiceGateway invoices,
         IStablecoinQuoteStore quotes,
+        IStablecoinAlertState alertState,
         TimeProvider time,
         ILogger<StablecoinConversionReporter> logger)
     {
@@ -70,6 +83,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         _httpClientFactory = httpClientFactory;
         _invoices = invoices;
         _quotes = quotes;
+        _alertState = alertState;
         _time = time;
         _logger = logger;
     }
@@ -104,7 +118,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             {
                 firstObservation = await _quotes.TryMarkConversionAlertedAsync(quote.Id, status, refundTx, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Store {StoreId}: could not record conversion status {Status} for quote {QuoteId}", storeId, status, quote.Id);
                 firstObservation = false;
@@ -141,15 +155,18 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             await PostAsync(settings, "stablecoin_test", "info", $"flint:test:{_time.GetUtcNow().ToUnixTimeSeconds()}", site, detail, cancellationToken).ConfigureAwait(false);
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Store {StoreId}: Flint test alert to the collector failed", storeId);
             return false;
         }
     }
 
-    /// <summary>The most uncredited payments one pass reads per store; the oldest come first.</summary>
-    internal const int UncreditedPageSize = 100;
+    /// <summary>The most payments one pass reads per store or per kind; the oldest come first.</summary>
+    internal const int AlertPageSize = 100;
+
+    /// <summary>The most messages one pass sends; the rest go on the next pass, a minute later.</summary>
+    internal const int MaxAlertsPerPass = 10;
 
     public async Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default)
     {
@@ -158,97 +175,197 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             return 0;
 
         var now = _time.GetUtcNow();
-        var from = now - StablecoinPaymentService.CreditRetryHorizon;
+        var horizon = now - StablecoinPaymentService.CreditRetryHorizon;
         var sent = 0;
         try
         {
-            // Closings first: a payment credited since its alert must not keep a critical open behind new ones.
-            var credited = await _quotes
-                .ListCreditedWithSentStatusAsync(StablecoinConversionAlert.UncreditedStatus, from, UncreditedPageSize, cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var quote in credited)
+            if (await _alertState.GetAlertsSinceAsync(cancellationToken).ConfigureAwait(false) is not { } since)
+                return await StartAlertsAsync(settings, now, horizon, cancellationToken).ConfigureAwait(false);
+
+            // Part-paid credits first: an order that will not complete is the most urgent thing here.
+            foreach (var quote in await _quotes
+                         .ListWithSentStatusPrefixAsync(StablecoinConversionAlert.PartialDuePrefix, AlertPageSize, cancellationToken)
+                         .ConfigureAwait(false))
             {
-                if (!await SendUncreditedAsync(settings, quote, resolved: true, now, cancellationToken).ConfigureAwait(false))
+                var bps = quote.LastSentStatus![StablecoinConversionAlert.PartialDuePrefix.Length..];
+                if (sent >= MaxAlertsPerPass || !await SendPaymentAlertAsync(settings, quote,
+                        StablecoinConversionAlert.TypePartialCredit, "critical", StablecoinConversionAlert.PartialSentPrefix + bps,
+                        ("credited_pct", Percent(bps)), now, cancellationToken).ConfigureAwait(false))
+                {
                     return sent;
+                }
                 sent++;
             }
 
-            foreach (var storeId in await _quotes.ListStoresAwaitingCreditAsync(from, cancellationToken).ConfigureAwait(false))
+            // Then closings, so an alert that is over does not stay open behind new ones.
+            foreach (var quote in await _quotes
+                         .ListWithSentStatusPrefixAsync(StablecoinConversionAlert.UncreditedStatus, AlertPageSize, cancellationToken)
+                         .ConfigureAwait(false))
+            {
+                if (await ClosingReasonAsync(quote, horizon, cancellationToken).ConfigureAwait(false) is not { } reason)
+                    continue;
+                if (sent >= MaxAlertsPerPass || !await SendPaymentAlertAsync(settings, quote,
+                        StablecoinConversionAlert.TypeUncreditedClosed, "warning", StablecoinConversionAlert.ClosedPrefix + reason,
+                        ("closed", reason), now, cancellationToken).ConfigureAwait(false))
+                {
+                    return sent;
+                }
+                sent++;
+            }
+
+            foreach (var storeId in await _quotes.ListStoresAwaitingCreditAsync(horizon, cancellationToken).ConfigureAwait(false))
             {
                 var uncredited = await _quotes
-                    .ListUncreditedAsync(storeId, from, UncreditedPageSize, cancellationToken)
+                    .ListUncreditedAsync(storeId, horizon, AlertPageSize, cancellationToken)
                     .ConfigureAwait(false);
                 foreach (var quote in uncredited)
                 {
                     if (quote.SettledAt is not { } settledAt
+                        || settledAt < since
                         || now - settledAt < StablecoinPaymentService.UncreditedNoticeAfter
-                        || string.Equals(quote.LastSentStatus, StablecoinConversionAlert.UncreditedStatus, StringComparison.Ordinal))
+                        || StablecoinConversionAlert.IsPaymentAlertStatus(quote.LastSentStatus))
                     {
                         continue;
                     }
 
-                    if (!await SendUncreditedAsync(settings, quote, resolved: false, now, cancellationToken).ConfigureAwait(false))
+                    if (sent >= MaxAlertsPerPass || !await SendPaymentAlertAsync(settings, quote,
+                            StablecoinConversionAlert.TypeUncredited, "critical", StablecoinConversionAlert.UncreditedStatus,
+                            ("status", "in_wallet_not_on_invoice"), now, cancellationToken).ConfigureAwait(false))
+                    {
                         return sent;
+                    }
                     sent++;
                 }
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "The uncredited USDC/USDT payments could not be read or marked for alerting; retrying on the next pass");
+            _logger.LogWarning(ex, "The USDC/USDT payment alerts could not be read or marked; retrying on the next pass");
         }
 
         return sent;
     }
 
     /// <summary>
-    /// Sends one uncredited alert or its closing, then records it as sent. False when the collector did not take it.
+    /// The first pass: counts what is already waiting, sends that count once, and records the moment, so none of
+    /// those payments raises its own alert. Nothing is recorded unless the collector took the message.
+    /// </summary>
+    private async Task<int> StartAlertsAsync(
+        SparkServerSettings settings,
+        DateTimeOffset now,
+        DateTimeOffset horizon,
+        CancellationToken cancellationToken)
+    {
+        var bySite = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (var storeId in await _quotes.ListStoresAwaitingCreditAsync(horizon, cancellationToken).ConfigureAwait(false))
+        {
+            var waiting = (await _quotes
+                    .ListUncreditedAsync(storeId, horizon, AlertPageSize, cancellationToken)
+                    .ConfigureAwait(false))
+                .Count(q => q.SettledAt < now);
+            if (waiting > 0)
+                bySite[StoreLabel(settings, storeId)] = bySite.GetValueOrDefault(StoreLabel(settings, storeId)) + waiting;
+        }
+
+        var detail = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["waiting"] = bySite.Values.Sum().ToString(CultureInfo.InvariantCulture),
+            ["by_store"] = bySite.Count == 0 ? "none" : string.Join(",", bySite.Select(kv => $"{kv.Key}:{kv.Value}")),
+            ["note"] = "payments on no invoice before alerts started, counted once, not alerted one by one"
+        };
+        try
+        {
+            await PostAsync(settings, StablecoinConversionAlert.TypeAlertsStarted, "warning",
+                $"{StablecoinConversionAlert.SourceSite}:alerts-started:{now.ToUnixTimeSeconds()}",
+                StablecoinConversionAlert.SourceSite, detail, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "The collector did not take the start of the USDC/USDT payment alerts; retrying on the next pass");
+            return 0;
+        }
+
+        await _alertState.SetAlertsSinceAsync(now, cancellationToken).ConfigureAwait(false);
+        return 1;
+    }
+
+    /// <summary>
+    /// Why an open uncredited alert is over, or null while it is not: credited; the invoice settled or removed by a
+    /// person; or the retry gave up, the payment still in the wallet and on no invoice.
+    /// </summary>
+    private async Task<string?> ClosingReasonAsync(StablecoinQuote quote, DateTimeOffset horizon, CancellationToken cancellationToken)
+    {
+        if (quote.CreditedAt is not null)
+            return "credited";
+        if (quote.SettledAt is { } settledAt && settledAt < horizon)
+            return "retry_stopped";
+
+        StablecoinInvoice? invoice;
+        try
+        {
+            invoice = await _invoices
+                .GetInvoiceAsync(quote.InvoiceId, PaymentMethodId.Parse(quote.PaymentMethodId), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "Store {StoreId}: could not read an alerted invoice's state; checking again on the next pass", quote.StoreId);
+            return null;
+        }
+
+        return invoice is null ? "invoice_removed" : invoice.Settled ? "invoice_settled" : null;
+    }
+
+    /// <summary>
+    /// Sends one payment alert, then records <paramref name="sentStatus"/>. False when the collector did not take it.
     /// </summary>
     /// <remarks>
-    /// The body names the store (as its site), the amount, how long the payment has waited and the invoice id cut to
-    /// <see cref="StablecoinConversionAlert.ShortRef"/>: no address, whole id or payer detail. Recorded only after a
-    /// 2xx, so an alert is never lost; a crash between the two is the one way it is sent twice.
+    /// The body names the store (as its site), the amount asked, how long ago the payment arrived and the invoice id
+    /// cut to <see cref="StablecoinConversionAlert.ShortRef"/>, in the first six detail fields, which are what the
+    /// collector shows: no address, whole id or payer detail. Recorded only after a 2xx, so an alert is never lost;
+    /// a crash between the two is the one way it is sent twice.
     /// </remarks>
-    private async Task<bool> SendUncreditedAsync(
+    private async Task<bool> SendPaymentAlertAsync(
         SparkServerSettings settings,
         StablecoinQuote quote,
-        bool resolved,
+        string type,
+        string severity,
+        string sentStatus,
+        (string Key, string Value) what,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var status = resolved ? StablecoinConversionAlert.UncreditedResolvedStatus : StablecoinConversionAlert.UncreditedStatus;
-        var settledAt = quote.SettledAt ?? now;
-        var until = resolved ? quote.CreditedAt ?? now : now;
+        var site = StoreLabel(settings, quote.StoreId);
         var detail = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["status"] = status,
-            ["ref"] = StablecoinConversionAlert.ShortRef(quote.InvoiceId),
-            ["asset"] = quote.Asset,
-            ["amount"] = quote.DueAmount.ToString(CultureInfo.InvariantCulture),
-            ["age_min"] = ((long)Math.Max(0, (until - settledAt).TotalMinutes)).ToString(CultureInfo.InvariantCulture)
+            ["store"] = site,
+            [what.Key] = what.Value,
+            ["amount"] = $"{quote.DueAmount.ToString(CultureInfo.InvariantCulture)} {quote.Asset}",
+            ["age_min"] = ((long)Math.Max(0, (now - (quote.SettledAt ?? now)).TotalMinutes)).ToString(CultureInfo.InvariantCulture),
+            ["ref"] = StablecoinConversionAlert.ShortRef(quote.InvoiceId)
         };
 
         try
         {
-            await PostAsync(
-                settings,
-                resolved ? StablecoinConversionAlert.TypeUncreditedResolved : StablecoinConversionAlert.TypeUncredited,
-                resolved ? "warning" : "critical",
-                StablecoinConversionAlert.UncreditedDedup(quote.Id, status),
-                SiteFor(settings, quote.StoreId),
-                detail,
-                cancellationToken).ConfigureAwait(false);
+            await PostAsync(settings, type, severity, StablecoinConversionAlert.PaymentAlertDedup(quote.Id, sentStatus), site, detail, cancellationToken)
+                .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Store {StoreId}: the collector did not take the alert for an uncredited USDC/USDT payment; retrying on the next pass",
-                quote.StoreId);
+            _logger.LogWarning(ex, "Store {StoreId}: the collector did not take a USDC/USDT payment alert ({Type}); retrying on the next pass",
+                quote.StoreId, type);
             return false;
         }
 
-        await _quotes.MarkConversionSentAsync(quote.Id, status, cancellationToken).ConfigureAwait(false);
+        await _quotes.MarkConversionSentAsync(quote.Id, sentStatus, cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>Basis points as a percentage with two decimals, the way the alert shows a part-paid credit.</summary>
+    private static string Percent(string bps) =>
+        int.TryParse(bps, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            ? (value / 100m).ToString("0.00", CultureInfo.InvariantCulture)
+            : "unknown";
 
     private static string InvoiceLine(string status, IReadOnlyDictionary<string, string> detail)
     {
@@ -267,7 +384,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         {
             await _invoices.AddInvoiceLogAsync(invoiceId, message, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not write the stablecoin conversion log to invoice {InvoiceId}", invoiceId);
         }
@@ -295,7 +412,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             // Only reached after a 2xx (PostAsync throws otherwise): record it sent so later polls stop retrying.
             await _quotes.MarkConversionSentAsync(quoteId, status, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Store {StoreId}: the stablecoin alert to the collector failed (the invoice log has it; retrying on the next poll)", storeId);
         }
@@ -308,7 +425,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         {
             settings = await _settings(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not read the Flint server settings for alerting");
             return null;
@@ -320,6 +437,15 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
     }
 
     /// <summary>The WordPress site this store maps to, carried in the alert body so one Flint secret covers every store.</summary>
+    /// <summary>
+    /// The store as the payment alerts name it: its site from the site map, or its id cut to
+    /// <see cref="StablecoinConversionAlert.ShortRef"/> when the map does not name it, so no whole id is sent.
+    /// </summary>
+    private static string StoreLabel(SparkServerSettings settings, string storeId) =>
+        settings.SecuritySiteMap is { } map && map.TryGetValue(storeId, out var site) && !string.IsNullOrWhiteSpace(site)
+            ? site
+            : StablecoinConversionAlert.ShortRef(storeId);
+
     private static string SiteFor(SparkServerSettings settings, string storeId) =>
         settings.SecuritySiteMap is { } map && map.TryGetValue(storeId, out var site) && !string.IsNullOrWhiteSpace(site)
             ? site

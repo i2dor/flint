@@ -17,12 +17,17 @@ namespace BTCPayServer.Plugins.Flint.Services;
 /// <see cref="StablecoinPayments.Divisibility"/>. Zero once paid.
 /// </param>
 /// <param name="Details">The prompt's networks and active quote; null when the invoice has no such prompt.</param>
+/// <param name="Settled">
+/// Paid or settled, whoever did it: a person marking it settled, or a payment by other means. What closes an alert
+/// for a payment that is still on no invoice.
+/// </param>
 public sealed record StablecoinInvoice(
     string InvoiceId,
     string StoreId,
     bool Payable,
     decimal Due,
-    StablecoinPromptDetails? Details);
+    StablecoinPromptDetails? Details,
+    bool Settled = false);
 
 /// <summary>What recording a stablecoin payment on its BTCPay invoice did.</summary>
 public enum StablecoinCreditOutcome
