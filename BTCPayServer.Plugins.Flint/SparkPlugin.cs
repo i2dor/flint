@@ -521,6 +521,10 @@ public class SparkPlugin : BaseBTCPayServerPlugin
         // Lightning reconciliation; a store with no open quote costs one indexed query per pass.
         services.AddScheduledTask<StablecoinReconciliationTask>(Constants.ReconciliationInterval);
 
+        // Alerting on payments the credit pass could not record, and closing those alerts once it does. A task of its
+        // own, so the credit pass never waits on the collector.
+        services.AddScheduledTask<StablecoinUncreditedAlertTask>(Constants.ReconciliationInterval);
+
         // BTCPay's Reporting page: these payments with their conversion details. Hidden off mainnet, where there are
         // none. Availability is read when BTCPay lists reports, long after the container is built.
         services.AddSingleton<IStablecoinPaymentHistory, BTCPayStablecoinPaymentHistory>();

@@ -169,6 +169,29 @@ public abstract class StablecoinQuoteStoreContractTests
     }
 
     [Fact]
+    public async Task A_credited_quote_is_listed_for_closing_its_alert_until_the_closing_is_sent()
+    {
+        var store = await CreateStoreAsync();
+        var alerted = Quote();
+        var quiet = Quote(invoiceId: "invoice-2");
+        await store.AddAsync(alerted, Ct);
+        await store.AddAsync(quiet, Ct);
+        await store.TrySettleAsync(alerted.Id, Settlement("pay-1"), Ct);
+        await store.TrySettleAsync(quiet.Id, Settlement("pay-2"), Ct);
+        var from = DateTimeOffset.UtcNow.AddDays(-7);
+
+        await store.MarkConversionSentAsync(alerted.Id, "Uncredited", Ct);
+        Assert.Empty(await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct));
+
+        await store.TryMarkCreditedAsync(alerted.Id, DateTimeOffset.UtcNow, Ct);
+        await store.TryMarkCreditedAsync(quiet.Id, DateTimeOffset.UtcNow, Ct);
+        Assert.Equal([alerted.Id], (await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct)).Select(q => q.Id).ToArray());
+
+        await store.MarkConversionSentAsync(alerted.Id, "UncreditedResolved", Ct);
+        Assert.Empty(await store.ListCreditedWithSentStatusAsync("Uncredited", from, 10, Ct));
+    }
+
+    [Fact]
     public async Task A_settled_quote_awaits_credit_until_marked_and_is_marked_once()
     {
         var store = await CreateStoreAsync();

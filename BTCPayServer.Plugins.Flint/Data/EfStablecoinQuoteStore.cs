@@ -207,6 +207,24 @@ public class EfStablecoinQuoteStore : IStablecoinQuoteStore
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<StablecoinQuote>> ListCreditedWithSentStatusAsync(
+        string sentStatus,
+        DateTimeOffset creditedFrom,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sentStatus);
+
+        var from = creditedFrom.ToUniversalTime();
+        await using var context = _contextFactory.CreateContext();
+        return await context.StablecoinQuotes
+            .AsNoTracking()
+            .Where(q => q.LastSentStatus == sentStatus && q.CreditedAt != null && q.CreditedAt >= from)
+            .OrderBy(q => q.CreditedAt)
+            .Take(Math.Max(1, limit))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<int> CountUncreditedAsync(string storeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(storeId);

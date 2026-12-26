@@ -94,7 +94,7 @@ public sealed class StablecoinPaymentService
     private const int MaxStoresPerPass = 500;
 
     /// <summary>How long a settled credit keeps being retried before it is left for a human.</summary>
-    private static readonly TimeSpan CreditRetryHorizon = TimeSpan.FromDays(7);
+    internal static readonly TimeSpan CreditRetryHorizon = TimeSpan.FromDays(7);
 
     /// <summary>
     /// How long a credit that needs the live price waits for one before settling for the quote's own (see
@@ -1353,7 +1353,10 @@ public sealed class StablecoinPaymentService
 
     internal const int MaxRememberedPerStore = 20;
 
-    /// <summary>How long after settling a credit that has not landed is shown to the store, rather than left to the retry.</summary>
+    /// <summary>
+    /// How long after settling a credit that has not landed is shown to the store and alerted to the merchant
+    /// (<see cref="StablecoinUncreditedAlertTask"/>), rather than left to the retry.
+    /// </summary>
     internal static readonly TimeSpan UncreditedNoticeAfter = TimeSpan.FromMinutes(15);
 
     private void RememberUnattributed(string storeId, StablecoinUnattributedArrival arrival)

@@ -21,6 +21,16 @@ back is the previous plugin directory alone.
   one. The update checker compares the upstream release underneath, so it still reports a newer upstream
   release (1.5.1 over 101.4.1.1) and never the one already included.
 
+### Added
+
+- **Alert for USDC/USDT payments in the wallet but not on their invoice.** A payment still uncredited
+  15 minutes after it arrived is sent once, as critical, to the monitoring collector (Telegram), naming
+  the store, the amount, how long it has waited and the invoice id cut to its first and last four
+  characters. Once the payment is credited a closing message follows, also once. It runs as its own
+  periodic task, so a collector that is slow or down never holds a credit back, and what was sent is
+  kept in the quote table, so a restart does not send it again. Needs the plugin's collector settings,
+  as the conversion alerts do.
+
 ### Fixed (from upstream 1.4.1)
 
 - A payment arriving after its USDC/USDT quote expired is valued at the live price at arrival instead of

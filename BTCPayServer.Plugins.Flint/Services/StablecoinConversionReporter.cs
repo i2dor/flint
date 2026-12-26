@@ -30,6 +30,19 @@ public interface IStablecoinConversionReporter
     /// without a failed conversion. False when alerting is not configured or the send failed.
     /// </summary>
     Task<bool> SendTestAlertAsync(string storeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// One pass over the USDC/USDT payments that reached the wallet but are on no invoice. Each one still uncredited
+    /// <see cref="StablecoinPaymentService.UncreditedNoticeAfter"/> after it settled is sent once as critical; once
+    /// it is credited, a closing message follows, also once. Returns how many messages the collector took.
+    /// </summary>
+    /// <remarks>
+    /// Run by <see cref="StablecoinUncreditedAlertTask"/>, its own periodic task, and never from the credit path: a
+    /// collector that is slow or down holds this pass, not a credit. The first failed send ends the pass, so a
+    /// collector that is down costs one timeout per pass; what was not sent is sent on a later pass. What was sent
+    /// is recorded in the quote table, so a restart sends nothing twice. Never throws.
+    /// </remarks>
+    Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>The real reporter, over the incarca-service collector and BTCPay's invoice log.</summary>
@@ -133,6 +146,108 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
             _logger.LogWarning(ex, "Store {StoreId}: Flint test alert to the collector failed", storeId);
             return false;
         }
+    }
+
+    /// <summary>The most uncredited payments one pass reads per store; the oldest come first.</summary>
+    internal const int UncreditedPageSize = 100;
+
+    public async Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = await SafeSettingsAsync(cancellationToken).ConfigureAwait(false);
+        if (settings is null)
+            return 0;
+
+        var now = _time.GetUtcNow();
+        var from = now - StablecoinPaymentService.CreditRetryHorizon;
+        var sent = 0;
+        try
+        {
+            // Closings first: a payment credited since its alert must not keep a critical open behind new ones.
+            var credited = await _quotes
+                .ListCreditedWithSentStatusAsync(StablecoinConversionAlert.UncreditedStatus, from, UncreditedPageSize, cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var quote in credited)
+            {
+                if (!await SendUncreditedAsync(settings, quote, resolved: true, now, cancellationToken).ConfigureAwait(false))
+                    return sent;
+                sent++;
+            }
+
+            foreach (var storeId in await _quotes.ListStoresAwaitingCreditAsync(from, cancellationToken).ConfigureAwait(false))
+            {
+                var uncredited = await _quotes
+                    .ListUncreditedAsync(storeId, from, UncreditedPageSize, cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var quote in uncredited)
+                {
+                    if (quote.SettledAt is not { } settledAt
+                        || now - settledAt < StablecoinPaymentService.UncreditedNoticeAfter
+                        || string.Equals(quote.LastSentStatus, StablecoinConversionAlert.UncreditedStatus, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (!await SendUncreditedAsync(settings, quote, resolved: false, now, cancellationToken).ConfigureAwait(false))
+                        return sent;
+                    sent++;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "The uncredited USDC/USDT payments could not be read or marked for alerting; retrying on the next pass");
+        }
+
+        return sent;
+    }
+
+    /// <summary>
+    /// Sends one uncredited alert or its closing, then records it as sent. False when the collector did not take it.
+    /// </summary>
+    /// <remarks>
+    /// The body names the store (as its site), the amount, how long the payment has waited and the invoice id cut to
+    /// <see cref="StablecoinConversionAlert.ShortRef"/>: no address, whole id or payer detail. Recorded only after a
+    /// 2xx, so an alert is never lost; a crash between the two is the one way it is sent twice.
+    /// </remarks>
+    private async Task<bool> SendUncreditedAsync(
+        SparkServerSettings settings,
+        StablecoinQuote quote,
+        bool resolved,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var status = resolved ? StablecoinConversionAlert.UncreditedResolvedStatus : StablecoinConversionAlert.UncreditedStatus;
+        var settledAt = quote.SettledAt ?? now;
+        var until = resolved ? quote.CreditedAt ?? now : now;
+        var detail = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["status"] = status,
+            ["ref"] = StablecoinConversionAlert.ShortRef(quote.InvoiceId),
+            ["asset"] = quote.Asset,
+            ["amount"] = quote.DueAmount.ToString(CultureInfo.InvariantCulture),
+            ["age_min"] = ((long)Math.Max(0, (until - settledAt).TotalMinutes)).ToString(CultureInfo.InvariantCulture)
+        };
+
+        try
+        {
+            await PostAsync(
+                settings,
+                resolved ? StablecoinConversionAlert.TypeUncreditedResolved : StablecoinConversionAlert.TypeUncredited,
+                resolved ? "warning" : "critical",
+                StablecoinConversionAlert.UncreditedDedup(quote.Id, status),
+                SiteFor(settings, quote.StoreId),
+                detail,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Store {StoreId}: the collector did not take the alert for an uncredited USDC/USDT payment; retrying on the next pass",
+                quote.StoreId);
+            return false;
+        }
+
+        await _quotes.MarkConversionSentAsync(quote.Id, status, cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     private static string InvoiceLine(string status, IReadOnlyDictionary<string, string> detail)

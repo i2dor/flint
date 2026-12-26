@@ -185,6 +185,21 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
                 .ToList());
     }
 
+    public Task<IReadOnlyList<StablecoinQuote>> ListCreditedWithSentStatusAsync(
+        string sentStatus,
+        DateTimeOffset creditedFrom,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+            return Task.FromResult<IReadOnlyList<StablecoinQuote>>(Quotes
+                .Where(q => q.LastSentStatus == sentStatus && q.CreditedAt is not null && q.CreditedAt >= creditedFrom)
+                .OrderBy(q => q.CreditedAt)
+                .Take(limit)
+                .Select(Copy)
+                .ToList());
+    }
+
     /// <summary>Thrown by <see cref="CountUncreditedAsync"/>: a database that is down.</summary>
     public Exception? FailUncreditedReadsWith { get; set; }
 
@@ -425,6 +440,9 @@ public sealed class ThrowingConversionReporter : IStablecoinConversionReporter
     }
 
     public Task<bool> SendTestAlertAsync(string storeId, CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException("the alerter is down");
+
+    public Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default) =>
         throw new InvalidOperationException("the alerter is down");
 }
 

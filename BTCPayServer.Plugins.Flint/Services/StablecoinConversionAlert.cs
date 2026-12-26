@@ -108,6 +108,38 @@ public static class StablecoinConversionAlert
     public const string TypeRefunded = "stablecoin_conversion_refunded";
 
     /// <summary>
+    /// The collector event type for a USDC/USDT payment that reached the wallet but is on no invoice yet: a payer
+    /// who paid for an order nobody delivers until the credit lands or a human records it. Sent as critical.
+    /// </summary>
+    public const string TypeUncredited = "stablecoin_payment_uncredited";
+
+    /// <summary>
+    /// The collector event type closing a <see cref="TypeUncredited"/> alert once the payment is on its invoice, so a
+    /// critical alert is not left open. Sent as warning, which the collector relays in its next grouped message.
+    /// </summary>
+    public const string TypeUncreditedResolved = "stablecoin_payment_uncredited_resolved";
+
+    /// <summary>The sent status recorded once <see cref="TypeUncredited"/> was acknowledged, so it goes out once.</summary>
+    public const string UncreditedStatus = "Uncredited";
+
+    /// <summary>The sent status recorded once <see cref="TypeUncreditedResolved"/> was acknowledged.</summary>
+    public const string UncreditedResolvedStatus = "UncreditedResolved";
+
+    /// <summary>
+    /// An identifier cut to its first and last four characters: enough to find the invoice on the Flint page or in
+    /// BTCPay's invoice search, not enough to open its checkout, which a whole invoice id does.
+    /// </summary>
+    public static string ShortRef(string id) =>
+        id.Length <= 8 ? id : $"{id[..4]}...{id[^4..]}";
+
+    /// <summary>
+    /// The dedup key for the uncredited alerts: <c>flint:{fingerprint}:{status}</c>, the quote id replaced by the
+    /// first 16 hex digits of its SHA-256, so the collector stores no identifier it could be looked up by.
+    /// </summary>
+    public static string UncreditedDedup(string quoteId, string status) =>
+        Dedup(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(quoteId)))[..16].ToLowerInvariant(), status);
+
+    /// <summary>
     /// Whether a conversion status is worth an operator alert. Only the terminal non-delivery states are: a normal
     /// delivery (<see cref="SparkConversionStatus.Completed"/>) and an in-flight one are silent. The caller alerts
     /// once per transition by comparing against the last status it alerted for (see <see cref="Dedup"/>).

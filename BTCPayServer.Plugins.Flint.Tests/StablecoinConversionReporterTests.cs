@@ -51,13 +51,14 @@ public class StablecoinConversionReporterTests
         InMemoryStablecoinQuoteStore quotes,
         FakeStablecoinInvoiceGateway invoices,
         SparkServerSettings? settings,
-        IHttpClientFactory httpClientFactory) =>
+        IHttpClientFactory httpClientFactory,
+        TimeProvider? time = null) =>
         new(
             _ => Task.FromResult(settings),
             httpClientFactory,
             invoices,
             quotes,
-            TimeProvider.System,
+            time ?? TimeProvider.System,
             NullLogger<StablecoinConversionReporter>.Instance);
 
     private static IHttpClientFactory UnusedHttp() =>
@@ -82,11 +83,13 @@ public class StablecoinConversionReporterTests
     {
         public int Calls { get; private set; }
         public int FailFirst { get; init; }
+        public string? LastBody { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var n = ++Calls;
-            return Task.FromResult(new HttpResponseMessage(n <= FailFirst ? HttpStatusCode.InternalServerError : HttpStatusCode.OK));
+            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return new HttpResponseMessage(n <= FailFirst ? HttpStatusCode.InternalServerError : HttpStatusCode.OK);
         }
     }
 
@@ -181,5 +184,83 @@ public class StablecoinConversionReporterTests
         Assert.Single(invoices.Logs);     // the invoice log was written once, not duplicated by the retry
         var settled = (await quotes.ListForInvoiceAsync("inv1")).Single();
         Assert.Equal("Failed", settled.LastSentStatus);   // advanced only once the collector acknowledged
+    }
+
+    private static readonly SparkServerSettings AlertSettings = new()
+    {
+        SecurityCollectorUrl = "http://collector.invalid",
+        SecurityEventSecret = new string('a', 64)
+    };
+
+    private static async Task SettleAsync(InMemoryStablecoinQuoteStore quotes, StablecoinQuote quote, DateTimeOffset at)
+    {
+        await quotes.AddAsync(quote);
+        await quotes.TrySettleAsync(quote.Id, new StablecoinSettlement($"pay-{quote.Id}", null, null, null, null, null, at));
+    }
+
+    [Fact]
+    public async Task A_payment_left_uncredited_is_alerted_once_even_after_a_restart_and_its_late_credit_closes_the_alert()
+    {
+        var time = new StubTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var quotes = new InMemoryStablecoinQuoteStore();
+        var quote = NewQuote("3f9c2a7e5b1d4c8e9a0b6d2f7e1c4a5b");
+        quote.InvoiceId = "7Hq2LmXk9PzR4tYv1NcB3w";
+        await SettleAsync(quotes, quote, time.GetUtcNow());
+        var handler = new CountingHandler();
+        var http = HttpWith(handler);
+
+        time.Advance(StablecoinPaymentService.UncreditedNoticeAfter - TimeSpan.FromMinutes(1));
+        await Reporter(quotes, new FakeStablecoinInvoiceGateway(), AlertSettings, http, time).ReportUncreditedPaymentsAsync();
+        Assert.Equal(0, handler.Calls);
+
+        time.Advance(TimeSpan.FromMinutes(2));
+        var reporter = Reporter(quotes, new FakeStablecoinInvoiceGateway(), AlertSettings, http, time);
+        await reporter.ReportUncreditedPaymentsAsync();
+        await reporter.ReportUncreditedPaymentsAsync();
+        // A restarted server: a new reporter over the same database.
+        await Reporter(quotes, new FakeStablecoinInvoiceGateway(), AlertSettings, http, time).ReportUncreditedPaymentsAsync();
+
+        Assert.Equal(1, handler.Calls);
+        var alert = handler.LastBody!;
+        Assert.Contains("\"type\":\"stablecoin_payment_uncredited\"", alert);
+        Assert.Contains("\"severity\":\"critical\"", alert);
+        Assert.Contains("\"ref\":\"7Hq2...cB3w\"", alert);
+        Assert.Contains("\"amount\":\"10\"", alert);
+        Assert.Contains("\"age_min\":\"16\"", alert);
+        Assert.DoesNotContain(quote.InvoiceId, alert);
+        Assert.DoesNotContain(quote.Id, alert);
+        Assert.DoesNotContain(quote.DepositAddress, alert);
+
+        time.Advance(TimeSpan.FromMinutes(14));
+        await quotes.TryMarkCreditedAsync(quote.Id, time.GetUtcNow());
+        await reporter.ReportUncreditedPaymentsAsync();
+        await reporter.ReportUncreditedPaymentsAsync();
+
+        Assert.Equal(2, handler.Calls);
+        var closing = handler.LastBody!;
+        Assert.Contains("\"type\":\"stablecoin_payment_uncredited_resolved\"", closing);
+        Assert.Contains("\"severity\":\"warning\"", closing);
+        Assert.Contains("\"ref\":\"7Hq2...cB3w\"", closing);
+        Assert.Contains("\"age_min\":\"30\"", closing);
+        Assert.DoesNotContain(quote.InvoiceId, closing);
+        Assert.DoesNotContain(quote.Id, closing);
+    }
+
+    [Fact]
+    public async Task A_collector_that_is_down_costs_one_attempt_per_pass_and_every_alert_still_goes_out()
+    {
+        var time = new StubTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var quotes = new InMemoryStablecoinQuoteStore();
+        await SettleAsync(quotes, NewQuote("q1"), time.GetUtcNow());
+        await SettleAsync(quotes, NewQuote("q2"), time.GetUtcNow());
+        time.Advance(StablecoinPaymentService.UncreditedNoticeAfter + TimeSpan.FromMinutes(1));
+        var handler = new CountingHandler { FailFirst = 1 };
+        var reporter = Reporter(quotes, new FakeStablecoinInvoiceGateway(), AlertSettings, HttpWith(handler), time);
+
+        Assert.Equal(0, await reporter.ReportUncreditedPaymentsAsync());
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(2, await reporter.ReportUncreditedPaymentsAsync());
+        Assert.Equal(0, await reporter.ReportUncreditedPaymentsAsync());
+        Assert.Equal(3, handler.Calls);
     }
 }

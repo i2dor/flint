@@ -106,6 +106,16 @@ public interface IStablecoinQuoteStore
         DateTimeOffset settledFrom,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Credited quotes, credited at or after <paramref name="creditedFrom"/>, whose last acknowledged alert is
+    /// <paramref name="sentStatus"/>, oldest credit first: the uncredited alerts whose closing message is still due.
+    /// </summary>
+    Task<IReadOnlyList<StablecoinQuote>> ListCreditedWithSentStatusAsync(
+        string sentStatus,
+        DateTimeOffset creditedFrom,
+        int limit,
+        CancellationToken cancellationToken = default);
+
     /// <summary>How many of a store's settled quotes have no BTCPay credit, however long ago they settled.</summary>
     Task<int> CountUncreditedAsync(string storeId, CancellationToken cancellationToken = default);
 
