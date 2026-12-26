@@ -76,7 +76,7 @@ public sealed class BTCPayStablecoinInvoiceGateway : IStablecoinInvoiceGateway
         var settled = invoice.Status is InvoiceStatus.Settled or InvoiceStatus.Processing;
         var prompt = invoice.GetPaymentPrompt(paymentMethodId);
         if (prompt is null || !_handlers().TryGetValue(paymentMethodId, out var handler))
-            return new StablecoinInvoice(invoice.Id, invoice.StoreId, false, 0m, null, settled);
+            return new StablecoinInvoice(invoice.Id, invoice.StoreId, false, 0m, null, settled, invoice.ExpirationTime);
 
         var details = ParseDetails(handler, prompt);
         // Archived invoices are hidden from their payers by core's own checkout, so they are not quoted either.
@@ -86,6 +86,7 @@ public sealed class BTCPayStablecoinInvoiceGateway : IStablecoinInvoiceGateway
                       && !invoice.IsUnsetTopUp();
 
         decimal due;
+        decimal? usdPerBtc;
         try
         {
             // The net due, not the prompt's own Due: that one already includes whichever network's cost the
@@ -94,15 +95,16 @@ public sealed class BTCPayStablecoinInvoiceGateway : IStablecoinInvoiceGateway
             due = invoice.NetDue <= 0m
                 ? 0m
                 : BTCPayServer.Extensions.RoundUp(invoice.NetDue / prompt.Rate, StablecoinPayments.Divisibility);
+            usdPerBtc = invoice.TryGetRate("BTC", out var btcRate) && prompt.Rate > 0m ? btcRate / prompt.Rate : null;
         }
         catch (Exception ex)
         {
             // No rate for the prompt's currency is a prompt that cannot be quoted, not an error page.
             _logger.LogDebug(ex, "Invoice {InvoiceId}: no {PaymentMethodId} rate to compute a due", invoiceId, paymentMethodId);
-            return new StablecoinInvoice(invoice.Id, invoice.StoreId, false, 0m, details, settled);
+            return new StablecoinInvoice(invoice.Id, invoice.StoreId, false, 0m, details, settled, invoice.ExpirationTime);
         }
 
-        return new StablecoinInvoice(invoice.Id, invoice.StoreId, payable, due, details, settled);
+        return new StablecoinInvoice(invoice.Id, invoice.StoreId, payable, due, details, settled, invoice.ExpirationTime, usdPerBtc);
     }
 
     public async Task AddInvoiceLogAsync(string invoiceId, string message, CancellationToken cancellationToken = default)

@@ -53,7 +53,8 @@ public class StablecoinConversionReporterTests
         SparkServerSettings? settings,
         IHttpClientFactory httpClientFactory,
         TimeProvider? time = null,
-        IStablecoinAlertState? alertState = null) =>
+        IStablecoinAlertState? alertState = null,
+        IStablecoinLateQuoteLog? lateQuotes = null) =>
         new(
             _ => Task.FromResult(settings),
             httpClientFactory,
@@ -61,7 +62,8 @@ public class StablecoinConversionReporterTests
             quotes,
             alertState ?? new InMemoryStablecoinAlertState { AlertsSince = DateTimeOffset.MinValue },
             time ?? TimeProvider.System,
-            NullLogger<StablecoinConversionReporter>.Instance);
+            NullLogger<StablecoinConversionReporter>.Instance,
+            lateQuotes);
 
     private static IHttpClientFactory UnusedHttp() =>
         new ServiceCollection().AddHttpClient().BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
@@ -221,6 +223,80 @@ public class StablecoinConversionReporterTests
     }
 
     private static StubTimeProvider Noon() => new(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+
+    private static StablecoinLateQuoteEntry Late(DateTimeOffset at, string rule, bool open, decimal delivered, decimal arrival) => new()
+    {
+        SettledAt = at,
+        StoreId = "4JtNnB6pX2yQwR8sL1mK9vC3zF7hD5aE0gU",
+        Asset = "USDC",
+        Rule = rule,
+        InvoiceOpen = open,
+        MinutesAfterQuote = 8.5m,
+        DeliveredPercent = delivered,
+        ArrivalUsdPerBtc = arrival,
+        InvoiceUsdPerBtc = 100_000m,
+        QuoteUsdPerBtc = 99_800m
+    };
+
+    [Fact]
+    public async Task The_late_payments_of_a_day_are_summarised_once_the_next_day_with_no_id_and_no_message_for_an_empty_day()
+    {
+        var time = new StubTimeProvider(new DateTimeOffset(2026, 12, 27, 0, 5, 0, TimeSpan.Zero));
+        var log = new InMemoryStablecoinLateQuoteLog();
+        var storeId = Late(time.GetUtcNow(), "", false, 0m, 0m).StoreId;
+        await log.AppendAsync(Late(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), StablecoinLateQuoteRule.Middle, true, 99.31m, 97_000m));
+        await log.AppendAsync(Late(new DateTimeOffset(2026, 12, 26, 23, 0, 0, TimeSpan.Zero), StablecoinLateQuoteRule.Value, false, 100m, 100_120m));
+        var settings = new SparkServerSettings
+        {
+            SecurityCollectorUrl = AlertSettings.SecurityCollectorUrl,
+            SecurityEventSecret = AlertSettings.SecurityEventSecret,
+            SecuritySiteMap = new() { [storeId] = "btcfactura" }
+        };
+        var handler = new CountingHandler();
+        var reporter = Reporter(new InMemoryStablecoinQuoteStore(), new FakeStablecoinInvoiceGateway(), settings,
+            HttpWith(handler), time, lateQuotes: log);
+
+        Assert.True(await reporter.ReportLateQuoteDailyAsync());
+        Assert.False(await reporter.ReportLateQuoteDailyAsync());
+
+        Assert.Equal(1, handler.Calls);
+        using var sent = System.Text.Json.JsonDocument.Parse(handler.LastBody!);
+        Assert.Equal(StablecoinConversionAlert.TypeLateQuoteDaily, sent.RootElement.GetProperty("type").GetString());
+        Assert.Equal("info", sent.RootElement.GetProperty("severity").GetString());
+        var detail = sent.RootElement.GetProperty("detail");
+        Assert.Equal("2026-12-26", detail.GetProperty("day").GetString());
+        Assert.Equal("2", detail.GetProperty("late").GetString());
+        Assert.Equal("1", detail.GetProperty("middle").GetString());
+        Assert.Equal("1", detail.GetProperty("value").GetString());
+        Assert.Equal("1", detail.GetProperty("after_invoice_expiry").GetString());
+        Assert.Equal("-3.00,+0.12", detail.GetProperty("btc_move_pct").GetString());
+        Assert.Equal("99.31,100.00", detail.GetProperty("delivered_pct").GetString());
+        Assert.Equal("btcfactura:2", detail.GetProperty("by_store").GetString());
+        Assert.DoesNotContain(storeId, handler.LastBody);
+
+        // The next day had none: nothing is sent, and the day is recorded as done.
+        time.Advance(TimeSpan.FromDays(1));
+        Assert.False(await reporter.ReportLateQuoteDailyAsync());
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero), log.LastSummaryDay);
+    }
+
+    [Fact]
+    public async Task A_daily_summary_the_collector_did_not_take_is_sent_on_a_later_pass()
+    {
+        var time = new StubTimeProvider(new DateTimeOffset(2026, 12, 27, 0, 5, 0, TimeSpan.Zero));
+        var log = new InMemoryStablecoinLateQuoteLog();
+        await log.AppendAsync(Late(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), StablecoinLateQuoteRule.Middle, true, 100m, 99_000m));
+        var quotes = new InMemoryStablecoinQuoteStore();
+        var invoices = new FakeStablecoinInvoiceGateway();
+
+        Assert.False(await Reporter(quotes, invoices, AlertSettings, ThrowingHttp(), time, lateQuotes: log).ReportLateQuoteDailyAsync());
+        Assert.Null(log.LastSummaryDay);
+
+        var handler = new CountingHandler();
+        Assert.True(await Reporter(quotes, invoices, AlertSettings, HttpWith(handler), time, lateQuotes: log).ReportLateQuoteDailyAsync());
+        Assert.Equal(1, handler.Calls);
+    }
 
     [Fact]
     public async Task A_payment_left_uncredited_is_alerted_once_even_after_a_restart_and_its_late_credit_closes_the_alert()

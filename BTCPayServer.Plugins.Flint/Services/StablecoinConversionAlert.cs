@@ -133,6 +133,13 @@ public static class StablecoinConversionAlert
     /// </summary>
     public const string TypeAlertsStarted = "stablecoin_payment_alerts_started";
 
+    /// <summary>
+    /// The collector event type for the day's payments that settled after their quote's life: how many, which rule
+    /// credited them, the sats delivered against the estimate and how bitcoin moved, one value per payment and no
+    /// id. Sent as info, which the collector keeps for its daily summary.
+    /// </summary>
+    public const string TypeLateQuoteDaily = "stablecoin_late_quote_daily";
+
     /// <summary>The sent status of an open <see cref="TypeUncredited"/> alert. No other status starts with it.</summary>
     public const string UncreditedStatus = "Uncredited";
 

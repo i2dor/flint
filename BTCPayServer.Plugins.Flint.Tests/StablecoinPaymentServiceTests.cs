@@ -1063,6 +1063,144 @@ public class StablecoinPaymentServiceTests
         Assert.Equal(shown.Amount, waiting.Amount);
     }
 
+    #region While the invoice is open (fork rule, divergent from upstream 1.4.1)
+
+    /// <summary>
+    /// A paid-for quote, an invoice that expires <paramref name="invoiceLifeMinutes"/> after it, and a live price
+    /// <paramref name="btcMove"/> away from the quote's: the late-payment cases below differ only in when the money
+    /// lands and how much of the estimate arrives.
+    /// </summary>
+    private static async Task<(Setup Setup, FakeStablecoinInvoiceGateway.Invoice Invoice, StablecoinActiveQuote Shown,
+        SparkCrossChainReceiveQuote SdkQuote, StubTimeProvider Time, decimal QuoteBtcUsd)> LateSetupAsync(
+        int invoiceLifeMinutes, decimal btcMove)
+    {
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        invoice.ExpiresAt = time.GetUtcNow().AddMinutes(invoiceLifeMinutes);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var quoteBtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m;
+        invoice.UsdPerBtcAtCreation = quoteBtcUsd;
+        setup.Harness.Oracle.BtcUsd = quoteBtcUsd * (1m + btcMove);
+        return (setup, invoice, shown, sdkQuote, time, quoteBtcUsd);
+    }
+
+    private static BigInteger AskedOf(StablecoinActiveQuote shown) =>
+        StablecoinAmounts.ToBaseUnits(decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture), 6);
+
+    [Theory]
+    [InlineData(10, 9931, 60)]
+    [InlineData(45, 9931, 60)]
+    [InlineData(10, 10_000, 60)]
+    [InlineData(45, 10_000, 60)]
+    [InlineData(14, 10_000, 15)] // an invoice that lives 15 minutes, as BTCrecharge's does
+    public async Task A_late_payment_while_the_invoice_is_open_is_credited_as_asked_on_99_percent_of_its_sats(
+        int arrivalMinutes, int deliveredBps, int invoiceLifeMinutes)
+    {
+        // Bitcoin fell 3% after the quote. Upstream values this delivery at 96-97% of the due and records a
+        // part-payment; while the invoice is open, this fork takes the estimated sats as the evidence.
+        var (setup, invoice, shown, sdkQuote, time, _) = await LateSetupAsync(invoiceLifeMinutes, -0.03m);
+        time.Advance(TimeSpan.FromMinutes(arrivalMinutes));
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount * deliveredBps / 10_000,
+            at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        // The ask in full, its network cost beside it: the invoice is paid and the order completes on its own.
+        var payment = Assert.Single(invoice.Payments);
+        Assert.Equal(StablecoinAmounts.FromBaseUnits(AskedOf(shown), 6, 6), payment.Value);
+        Assert.Equal(setup.Quotes.Quotes.Single().FeeAmount, payment.Fee);
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+
+        var noted = Assert.Single(setup.Harness.LateQuotes.Entries);
+        Assert.Equal(StablecoinLateQuoteRule.Middle, noted.Rule);
+        Assert.True(noted.InvoiceOpen);
+        Assert.InRange(noted.DeliveredPercent!.Value, deliveredBps / 100m - 0.01m, deliveredBps / 100m);
+        Assert.Equal(-3.00m, noted.BtcMovePercent);
+    }
+
+    [Fact]
+    public async Task A_late_payment_while_the_invoice_is_open_short_of_99_percent_is_valued_as_a_part_payment_and_marked()
+    {
+        var (setup, invoice, shown, sdkQuote, time, _) = await LateSetupAsync(60, -0.03m);
+        time.Advance(TimeSpan.FromMinutes(10));
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount * 98 / 100,
+            at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        // 98% of the sats at a price 3% down: about 95% of the due, recorded as a part-payment with its alert.
+        var asked = AskedOf(shown);
+        var value = Assert.Single(invoice.Payments).Value;
+        Assert.InRange(value, StablecoinAmounts.FromBaseUnits(asked * 9500 / 10_000, 6, 6),
+            StablecoinAmounts.FromBaseUnits(asked * 9510 / 10_000, 6, 6));
+        Assert.StartsWith(StablecoinConversionAlert.PartialDuePrefix + "950", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Equal(StablecoinLateQuoteRule.Value, Assert.Single(setup.Harness.LateQuotes.Entries).Rule);
+    }
+
+    [Theory]
+    [InlineData(60, 61)]
+    [InlineData(15, 16)] // BTCrecharge's 15-minute invoice: its own expiry decides, not the 60 minutes of the others
+    public async Task A_payment_after_the_invoices_own_expiry_is_valued_as_upstream_values_it(int invoiceLifeMinutes, int arrivalMinutes)
+    {
+        var (setup, invoice, shown, sdkQuote, time, _) = await LateSetupAsync(invoiceLifeMinutes, -0.03m);
+        time.Advance(TimeSpan.FromMinutes(arrivalMinutes));
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        Assert.Equal(StablecoinAmounts.FromBaseUnits(AskedOf(shown) * 97 / 100, 6, 6), Assert.Single(invoice.Payments).Value);
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        var noted = Assert.Single(setup.Harness.LateQuotes.Entries);
+        Assert.Equal(StablecoinLateQuoteRule.Value, noted.Rule);
+        Assert.False(noted.InvoiceOpen);
+    }
+
+    [Fact]
+    public async Task A_deposit_the_provider_measured_short_is_credited_at_what_it_measured_whatever_the_rule()
+    {
+        // Late, invoice open, every estimated sat delivered — and the provider reports 90% of the deposit arrived.
+        var (setup, invoice, _, sdkQuote, time, _) = await LateSetupAsync(60, -0.03m);
+        time.Advance(TimeSpan.FromMinutes(10));
+        var measured = sdkQuote.DepositAmount * 90 / 100;
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: measured,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        Assert.Equal(StablecoinAmounts.FromBaseUnits(measured, 6, 6), Assert.Single(invoice.Payments).Value);
+        Assert.Equal(StablecoinLateQuoteRule.Measured, Assert.Single(setup.Harness.LateQuotes.Entries).Rule);
+    }
+
+    [Fact]
+    public async Task A_payment_inside_the_quotes_life_is_credited_as_before_with_no_price_read_and_no_late_note()
+    {
+        var (setup, invoice, shown, sdkQuote, time, _) = await LateSetupAsync(60, -0.03m);
+        time.Advance(TimeSpan.FromMinutes(1));
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        Assert.Equal(StablecoinAmounts.FromBaseUnits(AskedOf(shown), 6, 6), Assert.Single(invoice.Payments).Value);
+        Assert.Empty(setup.Harness.Oracle.Calls);
+        Assert.Empty(setup.Harness.LateQuotes.Entries);
+    }
+
+    #endregion
+
     [Theory]
     // The quote: 10.080001 asked for a due of 10, estimated at 10,000 sat — $100,000 a bitcoin. A live price of 0 is
     // none to be had.

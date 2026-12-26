@@ -21,13 +21,24 @@ namespace BTCPayServer.Plugins.Flint.Services;
 /// Paid or settled, whoever did it: a person marking it settled, or a payment by other means. What closes an alert
 /// for a payment that is still on no invoice.
 /// </param>
+/// <param name="ExpiresAt">
+/// When the invoice stops taking payments on time (BTCPay's invoice expiration). A credit for a payment that settles
+/// after its quote's life but before this is judged by its delivered bitcoin (see
+/// <c>StablecoinPaymentService.CreditAsync</c>). Null when unknown, which is judged as expired.
+/// </param>
+/// <param name="UsdPerBtcAtCreation">
+/// The invoice's own BTC rate over its rate for the prompt's coin, both fixed when the invoice was created: the
+/// price of a bitcoin in the coin then. Null when the invoice has no rate for either.
+/// </param>
 public sealed record StablecoinInvoice(
     string InvoiceId,
     string StoreId,
     bool Payable,
     decimal Due,
     StablecoinPromptDetails? Details,
-    bool Settled = false);
+    bool Settled = false,
+    DateTimeOffset? ExpiresAt = null,
+    decimal? UsdPerBtcAtCreation = null);
 
 /// <summary>What recording a stablecoin payment on its BTCPay invoice did.</summary>
 public enum StablecoinCreditOutcome

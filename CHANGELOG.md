@@ -10,9 +10,10 @@ All notable changes to this plugin are recorded here. The format follows
 ## [101.4.1.1] — 2026-12-26
 
 The money and stability fixes of upstream 1.4.1, brought onto 1.5.0 without changing the Breez Spark SDK
-(0.28.6) or the BTCPay Server build (2.4.7) it runs on. No new setting and no database migration; one
-internal row in BTCPay's settings table records when the payment alerts started. Rolling back is the
-previous plugin directory alone: the older build does not read that row.
+(0.28.6) or the BTCPay Server build (2.4.7) it runs on. No new setting and no database migration; two
+internal rows in BTCPay's settings table record when the payment alerts started and the payments that
+settled after their quote. Rolling back is the previous plugin directory alone: the older build reads
+neither row.
 
 ### Changed
 
@@ -21,8 +22,30 @@ previous plugin directory alone: the older build does not read that row.
   collide with upstream releases, and BTCPay no longer offers an upstream build as an update over this
   one. The update checker compares the upstream release underneath, so it still reports a newer upstream
   release (1.5.1 over 101.4.1.1) and never the one already included.
+- **A USDC/USDT payment that settles after its quote's life, while its BTCPay invoice is still open, is
+  credited as asked when at least 99% of the quote's estimated sats arrived** (the quote's own slippage);
+  short of 99% it is valued at the live price as upstream values a short delivery, and recorded as a
+  part-payment with its alert when it is worth less than 98% of the due. A deliberate divergence from
+  upstream 1.4.1, which values every payment past the quote's life (about two minutes) at the live price.
+  Why: on the payments seen so far, late ones delivered the estimated sats within the same band as on-time
+  ones, and nothing yet shows that the conversion service reprices a late deposit; meanwhile upstream's
+  rule puts every late payment behind a live price, and a payment without one waits, up to a day. The risk
+  kept: if the service does reprice, a payer who sends fewer tokens after a fall in bitcoin is credited in
+  full; the loss is bounded by the fall within the invoice's life. After the invoice's own expiry,
+  upstream's worth check decides, unchanged. A deposit the provider measured is credited at that, whatever
+  the rule. Re-check this at every sync with upstream.
 
 ### Added
+
+- **A record of the payments that settle after their quote's life**, to tell from data whether the
+  conversion service delivers the sats it estimated or reprices a late deposit: for each, the rule that
+  credited it, the sats delivered against the estimate, the live price read when it was first credited and
+  the invoice's price at creation. Kept 120 days in one internal row of BTCPay's settings table (no
+  migration), with no invoice id, address, transaction or payer detail.
+- **A daily summary of those payments to the monitoring collector**, once per UTC day for the day before
+  and only when there was one: how many, how many each rule credited, how many after the invoice expired,
+  and per payment the sats delivered against the estimate and how bitcoin moved since the invoice was
+  created. Sent as info, which the collector keeps for its daily summary; no id.
 
 - **Alerts for USDC/USDT payments that do not complete their order**, sent to the monitoring collector
   (Telegram) with the store, the amount asked, how long ago the payment arrived and the invoice id cut to
@@ -53,7 +76,8 @@ previous plugin directory alone: the older build does not read that row.
 
 - A payment arriving after its USDC/USDT quote expired is valued at the live price instead of being
   credited as the quote honoured; the quote's life is judged at settlement. The price is read when the
-  payment is first credited, normally seconds after it arrives, not at the moment it arrived.
+  payment is first credited, normally seconds after it arrives, not at the moment it arrived. In this fork
+  this applies after the invoice's own expiry, and to a delivery short of 99% before it (see Changed).
 - A part-payment is charged its share of the quote's network cost, not the whole cost on top of it.
 - A quote answer that crossed a USDC/USDT switch at checkout is no longer shown under the other coin.
 - A refused sweep no longer reserves a fresh deposit address on every pass; the cross-chain value guard

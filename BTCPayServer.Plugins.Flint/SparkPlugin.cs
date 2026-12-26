@@ -463,6 +463,9 @@ public class SparkPlugin : BaseBTCPayServerPlugin
         // Fire-and-forget alerting of failed/refunding/refunded conversions. A short timeout keeps a slow collector
         // off the polling path; the reporter swallows every send fault so settlement is never affected.
         services.AddHttpClient(StablecoinConversionReporter.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5));
+        services.AddSingleton<IStablecoinLateQuoteLog>(provider => new BTCPayStablecoinLateQuoteLog(
+            provider.GetRequiredService<BTCPayServer.Services.SettingsRepository>,
+            provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IStablecoinConversionReporter>(provider => new StablecoinConversionReporter(
             _ => provider.GetRequiredService<BTCPayServer.Services.SettingsRepository>().GetSettingAsync<SparkServerSettings>(),
             provider.GetRequiredService<IHttpClientFactory>(),
@@ -470,7 +473,8 @@ public class SparkPlugin : BaseBTCPayServerPlugin
             provider.GetRequiredService<IStablecoinQuoteStore>(),
             new BTCPayStablecoinAlertState(provider.GetRequiredService<BTCPayServer.Services.SettingsRepository>),
             provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<StablecoinConversionReporter>>()));
+            provider.GetRequiredService<ILogger<StablecoinConversionReporter>>(),
+            provider.GetRequiredService<IStablecoinLateQuoteLog>()));
         services.AddSingleton(provider =>
         {
             // Mainnet only, resolved once for the reason Stable Balance's is: the chain is fixed for the life of
@@ -487,7 +491,8 @@ public class SparkPlugin : BaseBTCPayServerPlugin
                 provider.GetRequiredService<TimeProvider>(),
                 SparkNetworks.ToNBitcoinNetwork(networkProvider.NetworkType) == Network.Main,
                 provider.GetRequiredService<ILogger<StablecoinPaymentService>>(),
-                provider.GetRequiredService<IStablecoinConversionReporter>());
+                provider.GetRequiredService<IStablecoinConversionReporter>(),
+                provider.GetRequiredService<IStablecoinLateQuoteLog>());
         });
         services.TryAddSingleton<Func<StablecoinPaymentService>>(provider =>
             provider.GetRequiredService<StablecoinPaymentService>);

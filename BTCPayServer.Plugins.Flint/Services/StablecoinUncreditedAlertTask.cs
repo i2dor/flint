@@ -38,5 +38,8 @@ public class StablecoinUncreditedAlertTask : IPeriodicTask
         var sent = await _reporter.ReportUncreditedPaymentsAsync(cancellationToken).ConfigureAwait(false);
         if (sent > 0)
             _logger.LogInformation("Sent {Sent} alert(s) about USDC/USDT payments that do not complete their order", sent);
+
+        if (await _reporter.ReportLateQuoteDailyAsync(cancellationToken).ConfigureAwait(false))
+            _logger.LogInformation("Sent the daily summary of USDC/USDT payments that settled after their quote");
     }
 }

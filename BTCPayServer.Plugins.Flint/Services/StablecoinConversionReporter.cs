@@ -54,6 +54,16 @@ public interface IStablecoinConversionReporter
     /// </para>
     /// </remarks>
     Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Once per UTC day, the previous day's payments that settled after their quote's life
+    /// (<see cref="IStablecoinLateQuoteLog"/>) as one info event: how many, how many each rule credited, and per payment
+    /// the sats delivered against the estimate and how bitcoin moved since the invoice was created. Nothing is sent
+    /// for a day without one. The day is recorded only once the collector took it, so a collector that is down gets
+    /// it on a later pass. Returns whether a summary was sent. Never throws unless
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    Task<bool> ReportLateQuoteDailyAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>The real reporter, over the incarca-service collector and BTCPay's invoice log.</summary>
@@ -67,6 +77,7 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
     private readonly IStablecoinInvoiceGateway _invoices;
     private readonly IStablecoinQuoteStore _quotes;
     private readonly IStablecoinAlertState _alertState;
+    private readonly IStablecoinLateQuoteLog? _lateQuotes;
     private readonly TimeProvider _time;
     private readonly ILogger<StablecoinConversionReporter> _logger;
 
@@ -77,8 +88,10 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         IStablecoinQuoteStore quotes,
         IStablecoinAlertState alertState,
         TimeProvider time,
-        ILogger<StablecoinConversionReporter> logger)
+        ILogger<StablecoinConversionReporter> logger,
+        IStablecoinLateQuoteLog? lateQuotes = null)
     {
+        _lateQuotes = lateQuotes;
         _settings = settings;
         _httpClientFactory = httpClientFactory;
         _invoices = invoices;
@@ -244,6 +257,57 @@ public sealed class StablecoinConversionReporter : IStablecoinConversionReporter
         }
 
         return sent;
+    }
+
+    public async Task<bool> ReportLateQuoteDailyAsync(CancellationToken cancellationToken = default)
+    {
+        if (_lateQuotes is null)
+            return false;
+        var settings = await SafeSettingsAsync(cancellationToken).ConfigureAwait(false);
+        if (settings is null)
+            return false;
+
+        var today = new DateTimeOffset(_time.GetUtcNow().UtcDateTime.Date, TimeSpan.Zero);
+        var day = today.AddDays(-1);
+        try
+        {
+            if (await _lateQuotes.GetLastSummaryDayAsync(cancellationToken).ConfigureAwait(false) is { } last && last >= day)
+                return false;
+
+            var entries = await _lateQuotes.ListAsync(day, today, cancellationToken).ConfigureAwait(false);
+            if (entries.Count > 0)
+            {
+                static string Pct(decimal? v, string format) => v?.ToString(format, CultureInfo.InvariantCulture) ?? "n/a";
+                var detail = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["day"] = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    ["late"] = entries.Count.ToString(CultureInfo.InvariantCulture),
+                    ["middle"] = entries.Count(e => e.Rule == StablecoinLateQuoteRule.Middle).ToString(CultureInfo.InvariantCulture),
+                    ["value"] = entries.Count(e => e.Rule == StablecoinLateQuoteRule.Value).ToString(CultureInfo.InvariantCulture),
+                    ["delivery"] = entries.Count(e => e.Rule == StablecoinLateQuoteRule.Delivery).ToString(CultureInfo.InvariantCulture),
+                    ["measured"] = entries.Count(e => e.Rule == StablecoinLateQuoteRule.Measured).ToString(CultureInfo.InvariantCulture),
+                    ["unreported"] = entries.Count(e => e.Rule == StablecoinLateQuoteRule.Unreported).ToString(CultureInfo.InvariantCulture),
+                    ["after_invoice_expiry"] = entries.Count(e => !e.InvoiceOpen).ToString(CultureInfo.InvariantCulture),
+                    // One value per payment, in the order they settled, so the pairs line up.
+                    ["btc_move_pct"] = string.Join(",", entries.Select(e => Pct(e.BtcMovePercent, "+0.00;-0.00;0.00"))),
+                    ["delivered_pct"] = string.Join(",", entries.Select(e => Pct(e.DeliveredPercent, "0.00"))),
+                    ["rules"] = string.Join(",", entries.Select(e => e.Rule)),
+                    ["by_store"] = string.Join(",", entries.GroupBy(e => StoreLabel(settings, e.StoreId))
+                        .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}:{g.Count()}"))
+                };
+                await PostAsync(settings, StablecoinConversionAlert.TypeLateQuoteDaily, "info",
+                    $"{StablecoinConversionAlert.SourceSite}:late-quote-daily:{detail["day"]}",
+                    StablecoinConversionAlert.SourceSite, detail, cancellationToken).ConfigureAwait(false);
+            }
+
+            await _lateQuotes.SetLastSummaryDayAsync(day, cancellationToken).ConfigureAwait(false);
+            return entries.Count > 0;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "The daily summary of late USDC/USDT payments was not sent; retrying on the next pass");
+            return false;
+        }
     }
 
     /// <summary>

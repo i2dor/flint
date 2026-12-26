@@ -274,6 +274,11 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
         public bool Payable { get; set; } = true;
         public bool Settled { get; set; }
         public decimal Due { get; set; }
+
+        /// <summary>BTCPay's invoice expiration; null, the default, reads as unknown and so as expired.</summary>
+        public DateTimeOffset? ExpiresAt { get; set; }
+
+        public decimal? UsdPerBtcAtCreation { get; set; }
         public Dictionary<PaymentMethodId, StablecoinPromptDetails> Prompts { get; } = [];
         public Dictionary<PaymentMethodId, (string? Destination, decimal Fee)> Shown { get; } = [];
         public List<StablecoinCreditRequest> Payments { get; } = [];
@@ -334,7 +339,8 @@ public sealed class FakeStablecoinInvoiceGateway : IStablecoinInvoiceGateway
 
         invoice.Prompts.TryGetValue(paymentMethodId, out var details);
         return Task.FromResult<StablecoinInvoice?>(new StablecoinInvoice(
-            invoice.Id, invoice.StoreId, invoice.Payable && details is not null, invoice.Due, details, invoice.Settled));
+            invoice.Id, invoice.StoreId, invoice.Payable && details is not null, invoice.Due, details, invoice.Settled,
+            invoice.ExpiresAt, invoice.UsdPerBtcAtCreation));
     }
 
     public Task AddInvoiceLogAsync(string invoiceId, string message, CancellationToken cancellationToken = default)
@@ -444,6 +450,9 @@ public sealed class ThrowingConversionReporter : IStablecoinConversionReporter
 
     public Task<int> ReportUncreditedPaymentsAsync(CancellationToken cancellationToken = default) =>
         throw new InvalidOperationException("the alerter is down");
+
+    public Task<bool> ReportLateQuoteDailyAsync(CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException("the alerter is down");
 }
 
 /// <summary>A <see cref="StablecoinPaymentService"/> over the fakes above.</summary>
@@ -464,8 +473,10 @@ public sealed class StablecoinHarness
         Routes = new StablecoinRouteCache(Time, NullLogger<StablecoinRouteCache>.Instance);
         Ledger = new InMemorySparkLedgerStore();
         Service = new StablecoinPaymentService(
-            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, Time, available, Log, reporter);
+            Quotes, Invoices, StoreConfig, runtime, Routes, Oracle, Ledger, Time, available, Log, reporter, LateQuotes);
     }
+
+    public InMemoryStablecoinLateQuoteLog LateQuotes { get; } = new();
 
     public TimeProvider Time { get; }
     public InMemorySparkLedgerStore Ledger { get; }
@@ -491,6 +502,36 @@ public sealed class InMemoryStablecoinAlertState : IStablecoinAlertState
     public Task SetAlertsSinceAsync(DateTimeOffset since, CancellationToken cancellationToken = default)
     {
         AlertsSince = since;
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>An <see cref="IStablecoinLateQuoteLog"/> held in memory.</summary>
+public sealed class InMemoryStablecoinLateQuoteLog : IStablecoinLateQuoteLog
+{
+    public List<StablecoinLateQuoteEntry> Entries { get; } = [];
+    public DateTimeOffset? LastSummaryDay { get; set; }
+
+    public Task AppendAsync(StablecoinLateQuoteEntry entry, CancellationToken cancellationToken = default)
+    {
+        lock (Entries)
+            Entries.Add(entry);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<StablecoinLateQuoteEntry>> ListAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken = default)
+    {
+        lock (Entries)
+            return Task.FromResult<IReadOnlyList<StablecoinLateQuoteEntry>>(
+                Entries.Where(e => e.SettledAt >= from && e.SettledAt < to).OrderBy(e => e.SettledAt).ToList());
+    }
+
+    public Task<DateTimeOffset?> GetLastSummaryDayAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(LastSummaryDay);
+
+    public Task SetLastSummaryDayAsync(DateTimeOffset day, CancellationToken cancellationToken = default)
+    {
+        LastSummaryDay = day;
         return Task.CompletedTask;
     }
 }

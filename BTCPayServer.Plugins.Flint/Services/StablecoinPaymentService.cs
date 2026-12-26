@@ -134,6 +134,7 @@ public sealed class StablecoinPaymentService
     private readonly TimeProvider _time;
     private readonly ILogger<StablecoinPaymentService> _logger;
     private readonly IStablecoinConversionReporter? _reporter;
+    private readonly IStablecoinLateQuoteLog? _lateQuotes;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _storeGates = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -153,8 +154,10 @@ public sealed class StablecoinPaymentService
         TimeProvider time,
         bool available,
         ILogger<StablecoinPaymentService> logger,
-        IStablecoinConversionReporter? reporter = null)
+        IStablecoinConversionReporter? reporter = null,
+        IStablecoinLateQuoteLog? lateQuotes = null)
     {
+        _lateQuotes = lateQuotes;
         _valueOracle = valueOracle;
         _quotes = quotes;
         _invoices = invoices;
@@ -1150,7 +1153,17 @@ public sealed class StablecoinPaymentService
         // part-paid. A deposit after expiry cannot settle before it is deposited, so settling at
         // <see cref="StablecoinQuote.SettledAt"/> still names every post-expiry repricing there is.
         var settledAt = quote.SettledAt ?? now;
-        if (NeedsLivePrice(quote, settledAt))
+        // Divergence from upstream 1.4.1, chosen for this fork (re-check it at every sync): while the BTCPay invoice is
+        // still open, a payment that settles after its quote's life is judged as if the quote were still alive. At
+        // least the quote's estimate less its slippage (99%) is credited as asked, with no live price needed; short
+        // of that it is valued as upstream values a short delivery. Past the invoice's own expiry, upstream's worth
+        // check decides, unchanged. A deposit the provider measured is credited at that, whatever the rule.
+        var lateQuote = LandsAsSats(quote) && quote.ExpiresAt < settledAt;
+        var invoice = lateQuote ? await TryReadInvoiceAsync(quote, cancellationToken).ConfigureAwait(false) : null;
+        var invoiceOpen = invoice?.ExpiresAt is { } invoiceExpiresAt && settledAt <= invoiceExpiresAt;
+        var judgedAt = invoiceOpen ? quote.ExpiresAt : settledAt;
+        var needsPrice = NeedsLivePrice(quote, judgedAt);
+        if (needsPrice || lateQuote)
         {
             // USD for the coin: the plugin prices USDC and USDT at par with it (see StablecoinRateRules). The price
             // of the first valuation, when there was one, so a retry does not move it (see _firstValuation).
@@ -1166,7 +1179,8 @@ public sealed class StablecoinPaymentService
                 if (usdPerSat is { } read)
                     _firstValuation.TryAdd(quote.Id, read);
             }
-            if (usdPerSat is null && now - (quote.SettledAt ?? now) < LivePriceWait)
+            // A late payment the price does not decide reads it only for its record, and never waits for it.
+            if (usdPerSat is null && needsPrice && now - (quote.SettledAt ?? now) < LivePriceWait)
             {
                 _logger.Log(CreditFailureLevel(quote.Id),
                     "Store {StoreId}: the {Asset} payment {SdkPaymentId} for invoice {InvoiceId} needs the live "
@@ -1177,16 +1191,19 @@ public sealed class StablecoinPaymentService
                 return StablecoinReceiveOutcome.CreditFailed;
             }
 
-            _logger.LogInformation(
-                "Store {StoreId}: {Asset} payment {SdkPaymentId} for invoice {InvoiceId} delivered {Delivered} sat "
-                + "against an estimate of {Expected} and no measured deposit; valuing it at {Price}{PastExpiry}",
-                quote.StoreId, quote.Asset, paymentId, quote.InvoiceId, quote.DeliveredBaseUnits,
-                quote.ExpectedReceivedBaseUnits,
-                usdPerSat is { } price ? $"{price * 100_000_000m:0.##} USD/BTC" : "the quote's own price (no live rate)",
-                quote.ExpiresAt < settledAt ? ", after the quote's own life" : "");
+            if (needsPrice)
+            {
+                _logger.LogInformation(
+                    "Store {StoreId}: {Asset} payment {SdkPaymentId} for invoice {InvoiceId} delivered {Delivered} sat "
+                    + "against an estimate of {Expected} and no measured deposit; valuing it at {Price}{PastExpiry}",
+                    quote.StoreId, quote.Asset, paymentId, quote.InvoiceId, quote.DeliveredBaseUnits,
+                    quote.ExpectedReceivedBaseUnits,
+                    usdPerSat is { } price ? $"{price * 100_000_000m:0.##} USD/BTC" : "the quote's own price (no live rate)",
+                    quote.ExpiresAt < judgedAt ? ", after the quote's own life" : "");
+            }
         }
 
-        var paid = CreditedBaseUnits(quote, usdPerSat, settledAt, out var feeScalesWithShare);
+        var paid = CreditedBaseUnits(quote, usdPerSat, judgedAt, out var feeScalesWithShare);
         var value = StablecoinAmounts.FromBaseUnits(paid, quote.Decimals, StablecoinPayments.Divisibility);
         // The quote's own network cost, so a payer who sent exactly what was asked settles exactly the due. A
         // proportional credit is a share of the ask — the cost included in it — so the fee recorded beside it is
@@ -1250,6 +1267,8 @@ public sealed class StablecoinPaymentService
                 await _quotes.TryMarkCreditedAsync(quote.Id, creditedAt, cancellationToken).ConfigureAwait(false);
                 if (feeScalesWithShare)
                     await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
+                if (lateQuote)
+                    await RecordLateQuoteAsync(quote, settledAt, invoice, invoiceOpen, needsPrice, usdPerSat, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     await _ledger.AppendAsync(new SparkLedgerEntry
@@ -1313,6 +1332,85 @@ public sealed class StablecoinPaymentService
     /// price of its next attempt. Dropped once the payment is on its invoice.
     /// </remarks>
     private readonly ConcurrentDictionary<string, decimal> _firstValuation = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The quote's invoice, read to tell whether it was still open when a late payment settled; null when it cannot be
+    /// read, which is judged as expired — the payment is then valued as upstream values it.
+    /// </summary>
+    private async Task<StablecoinInvoice?> TryReadInvoiceAsync(StablecoinQuote quote, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _invoices
+                .GetInvoiceAsync(quote.InvoiceId, PaymentMethodId.Parse(quote.PaymentMethodId), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex,
+                "Store {StoreId}: could not read invoice {InvoiceId} to tell whether it was still open when its {Asset} "
+                + "payment settled; the payment is valued as after the invoice's expiry",
+                quote.StoreId, quote.InvoiceId, quote.Asset);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Notes a payment that settled after its quote's life in <see cref="IStablecoinLateQuoteLog"/>: which rule
+    /// credited it, the sats delivered against the estimate, and the prices around it. A write after the credit, never
+    /// a send; a failure is logged and does not touch the credit.
+    /// </summary>
+    private async Task RecordLateQuoteAsync(
+        StablecoinQuote quote,
+        DateTimeOffset settledAt,
+        StablecoinInvoice? invoice,
+        bool invoiceOpen,
+        bool needsPrice,
+        decimal? usdPerSat,
+        CancellationToken cancellationToken)
+    {
+        var expected = quote.ExpectedReceived;
+        var delivered = quote.DeliveredBaseUnits is null ? (BigInteger?)null : StablecoinQuote.ParseBaseUnits(quote.DeliveredBaseUnits);
+        var rule = Measured(quote) is not null ? StablecoinLateQuoteRule.Measured
+            : delivered is null || expected <= BigInteger.Zero ? StablecoinLateQuoteRule.Unreported
+            : invoiceOpen && !needsPrice ? StablecoinLateQuoteRule.Middle
+            : usdPerSat is not null ? StablecoinLateQuoteRule.Value
+            : StablecoinLateQuoteRule.Delivery;
+        var entry = new StablecoinLateQuoteEntry
+        {
+            SettledAt = settledAt,
+            StoreId = quote.StoreId,
+            Asset = quote.Asset,
+            Rule = rule,
+            InvoiceOpen = invoiceOpen,
+            MinutesAfterQuote = Math.Round((decimal)(settledAt - quote.ExpiresAt).TotalMinutes, 1),
+            DeliveredPercent = delivered is { } d && expected > BigInteger.Zero
+                ? Math.Round((decimal)d * 100m / (decimal)expected, 2)
+                : null,
+            ArrivalUsdPerBtc = usdPerSat is { } price ? Math.Round(price * 100_000_000m, 2) : null,
+            InvoiceUsdPerBtc = invoice?.UsdPerBtcAtCreation is { } created ? Math.Round(created, 2) : null,
+            QuoteUsdPerBtc = expected > BigInteger.Zero && quote.DueAmount > 0m
+                ? Math.Round(quote.DueAmount / (decimal)expected * 100_000_000m, 2)
+                : null
+        };
+        _logger.LogInformation(
+            "Store {StoreId}: {Asset} payment for invoice {InvoiceId} settled {Minutes} min after its quote, invoice "
+            + "{Open}; credited by rule {Rule} (delivered {Delivered}% of the estimate, BTC {Move}% since the invoice)",
+            quote.StoreId, quote.Asset, quote.InvoiceId, entry.MinutesAfterQuote, invoiceOpen ? "open" : "expired",
+            rule, entry.DeliveredPercent?.ToString(CultureInfo.InvariantCulture) ?? "n/a",
+            entry.BtcMovePercent?.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) ?? "n/a");
+        if (_lateQuotes is null)
+            return;
+        try
+        {
+            await _lateQuotes.AppendAsync(entry, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Store {StoreId}: could not note the late {Asset} payment for invoice {InvoiceId} in its log",
+                quote.StoreId, quote.Asset, quote.InvoiceId);
+        }
+    }
 
     /// <summary>
     /// Marks a credit that is a share of the ask, because the payment was valued rather than measured, for its
