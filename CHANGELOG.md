@@ -7,6 +7,36 @@ All notable changes to this plugin are recorded here. The format follows
 
 ## [Unreleased]
 
+## [101.4.1.1] — 2026-12-26
+
+The money and stability fixes of upstream 1.4.1, brought onto 1.5.0 without changing the Breez Spark SDK
+(0.28.6) or the BTCPay Server build (2.4.7) it runs on. No new setting, no database migration: rolling
+back is the previous plugin directory alone.
+
+### Changed
+
+- **Version scheme.** Builds of this fork now carry the upstream release they include with 100 added to
+  the major: 101.4.1.1 is upstream 1.4.1 plus this fork's changes, revision 1. The numbers no longer
+  collide with upstream releases, and BTCPay no longer offers an upstream build as an update over this
+  one. The update checker compares the upstream release underneath, so it still reports a newer upstream
+  release (1.5.1 over 101.4.1.1) and never the one already included.
+
+### Fixed (from upstream 1.4.1)
+
+- A payment arriving after its USDC/USDT quote expired is valued at the live price at arrival instead of
+  being credited as the quote honoured; the quote's life is judged at settlement.
+- A part-payment is charged its share of the quote's network cost, not the whole cost on top of it.
+- A quote answer that crossed a USDC/USDT switch at checkout is no longer shown under the other coin.
+- A refused sweep no longer reserves a fresh deposit address on every pass; the cross-chain value guard
+  refuses a quote it cannot verify instead of approving it.
+- A transient database failure is no longer read as a recorded payout attempt; a repeat Lightning payout
+  is refused by payment hash before anything is sent.
+- A cancelled request propagates as a cancellation instead of answering as a timeout.
+- A controller exception, including a closed browser tab, no longer disables the plugin and restarts the
+  server; a half-written response is ended instead of thrown over.
+
+Not included from upstream 1.4.1: the setup-page field names and the onion explorer change.
+
 ## [1.5.0] — 2026-12-05
 
 Breez SDK upgrade that unlocks native stablecoin refunds, plus conversion-failure
