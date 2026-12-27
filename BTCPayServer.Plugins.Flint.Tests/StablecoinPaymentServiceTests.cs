@@ -1758,6 +1758,50 @@ public class StablecoinPaymentServiceTests
         Assert.Single(invoice.Payments);
     }
 
+    /// <summary>
+    /// Mark succeeds (PartialDue), TryMarkCreditedAsync fails. The reporter then sends the partial alert and
+    /// advances LastSentStatus to PartialSent. On the next reconciliation pass, MarkPartialCreditAsync must
+    /// not overwrite PartialSent back to PartialDue (which would re-queue a duplicate alert).
+    /// Fails without the guard in MarkPartialCreditAsync that skips MarkConversionSentAsync when
+    /// LastSentStatus already starts with PartialSentPrefix.
+    /// </summary>
+    [Fact]
+    public async Task Alert_already_sent_PartialSent_is_not_overwritten_by_PartialDue_on_retry()
+    {
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: shortDelivery, at: setup.Harness.Time.GetUtcNow());
+
+        // Pass 1: credit recorded, mark succeeds (PartialDue), TryMarkCredited fails -> CreditedAt=null.
+        setup.Quotes.FailTryMarkCredited = true;
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
+
+        // Reporter sends the alert and advances LastSentStatus to PartialSent (simulates reporter pass).
+        var quoteId = setup.Quotes.Quotes.Single().Id;
+        await setup.Quotes.MarkConversionSentAsync(quoteId, StablecoinConversionAlert.PartialSentPrefix + "9700", Ct);
+        Assert.Equal(StablecoinConversionAlert.PartialSentPrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+
+        // Pass 2: TryMarkCredited still fails; MarkPartialCreditAsync must not overwrite PartialSent with PartialDue.
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinConversionAlert.PartialSentPrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Single(invoice.Payments);
+
+        // Pass 3: TryMarkCredited succeeds -> CreditedAt written; LastSentStatus unchanged (PartialSent stays).
+        setup.Quotes.FailTryMarkCredited = false;
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinConversionAlert.PartialSentPrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.NotNull(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Single(invoice.Payments);
+    }
+
     #endregion
 
     #region The store's switch
