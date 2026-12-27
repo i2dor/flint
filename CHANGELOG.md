@@ -71,6 +71,14 @@ neither row.
   loop's own shutdown ends it. A collector timeout no longer escapes the conversion alerts either.
 - A payment valued at the live price keeps the price of its first valuation when its credit is retried,
   so a credit that lands late is not judged by a later price.
+- A part-payment whose `PartialDue` alert mark fails (a transient database error inside
+  `MarkPartialCreditAsync`) no longer loses the mark permanently. The fix writes the mark before
+  `CreditedAt`; if the mark fails, `CreditedAt` stays null so the reconciler re-enters `CreditAsync`
+  on the next pass and retries. The invoice payment is already written at that point and is not
+  doubled on retry. Accepted window: if the failure persists past 15 minutes, the uncredited-payment
+  alert fires once (a false positive), then closes automatically when the mark eventually succeeds
+  and overwrites the status to `PartialDue`. The closing message for the false alert is not sent;
+  the collector is left with an open uncredited alert until its own timeout.
 
 ### Fixed (from upstream 1.4.1)
 

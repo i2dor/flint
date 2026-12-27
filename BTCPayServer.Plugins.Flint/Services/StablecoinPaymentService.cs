@@ -884,10 +884,11 @@ public sealed class StablecoinPaymentService
             .ConfigureAwait(false);
         if (settled is not null)
         {
-            // Always re-enter CreditAsync even when CreditedAt is set: AddPaymentAsync will return AlreadyRecorded
-            // (the invoice already carries the payment), and the AlreadyRecorded branch will retry
-            // MarkPartialCreditAsync if it was not recorded on the first pass (M1 fix).
-            return await CreditAsync(settled, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false);
+            // CreditedAt null means the previous pass wrote the invoice payment but the partial mark failed;
+            // re-enter CreditAsync so AlreadyRecorded can retry the mark and then write CreditedAt.
+            return settled.CreditedAt is null
+                ? await CreditAsync(settled, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false)
+                : StablecoinReceiveOutcome.AlreadyCredited;
         }
 
         // Re-evaluated every time rather than remembered as lost, so a verdict reached before the quote row was
@@ -928,8 +929,10 @@ public sealed class StablecoinPaymentService
                 return StablecoinReceiveOutcome.Unattributed;
             }
 
-            // Same recovery as the settled-is-not-null path above: always enter CreditAsync.
-            return await CreditAsync(winner, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false);
+            // Same recovery as the settled-is-not-null path above.
+            return winner.CreditedAt is null
+                ? await CreditAsync(winner, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false)
+                : StablecoinReceiveOutcome.AlreadyCredited;
         }
 
         openQuotes.Remove(quote);
@@ -1264,9 +1267,13 @@ public sealed class StablecoinPaymentService
                     quote.StoreId, value, quote.Asset, fee, quote.InvoiceId);
                 var creditedAt = _time.GetUtcNow();
                 _firstValuation.TryRemove(quote.Id, out _);
-                await _quotes.TryMarkCreditedAsync(quote.Id, creditedAt, cancellationToken).ConfigureAwait(false);
-                if (feeScalesWithShare)
-                    await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
+                // Mark before writing CreditedAt: if the mark fails, CreditedAt stays null so the next
+                // reconciliation pass re-enters CreditAsync (AddPaymentAsync -> AlreadyRecorded) and retries.
+                // The invoice payment is already written and is not doubled on retry.
+                var markSucceeded = !feeScalesWithShare
+                    || await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
+                if (markSucceeded)
+                    await _quotes.TryMarkCreditedAsync(quote.Id, creditedAt, cancellationToken).ConfigureAwait(false);
                 if (lateQuote)
                     await RecordLateQuoteAsync(quote, settledAt, invoice, invoiceOpen, needsPrice, usdPerSat, cancellationToken).ConfigureAwait(false);
                 try
@@ -1306,12 +1313,13 @@ public sealed class StablecoinPaymentService
 
             case StablecoinCreditOutcome.AlreadyRecorded:
                 _firstValuation.TryRemove(quote.Id, out _);
-                await _quotes.TryMarkCreditedAsync(quote.Id, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
-                // Recovery: if MarkPartialCreditAsync failed on the CreditedNow pass and was therefore not retried
-                // (AlreadyRecorded skips it normally), retry it here. MarkConversionSentAsync is an unconditional
-                // UPDATE so a repeated call with the same value is a safe no-op.
-                if (feeScalesWithShare)
-                    await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
+                // Same mark-first / CreditedAt-conditional pattern as CreditedNow: if the mark previously failed
+                // (CreditedAt is still null), retry it here before writing CreditedAt.
+                // MarkConversionSentAsync is an unconditional UPDATE, so a repeated call is a safe no-op.
+                var alreadyMarkSucceeded = !feeScalesWithShare
+                    || await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
+                if (alreadyMarkSucceeded)
+                    await _quotes.TryMarkCreditedAsync(quote.Id, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
                 return StablecoinReceiveOutcome.AlreadyCredited;
 
             default:
@@ -1421,9 +1429,11 @@ public sealed class StablecoinPaymentService
     /// Marks a credit that is a share of the ask, because the payment was valued rather than measured, for its
     /// alert (<see cref="IStablecoinConversionReporter.ReportUncreditedPaymentsAsync"/>): the payer may have paid in
     /// full and the order will not complete on its own. A database write, never a send, so the credit path does not
-    /// wait on the collector; a failure is logged and does not touch the credit already recorded.
+    /// wait on the collector.
     /// </summary>
-    private async Task MarkPartialCreditAsync(StablecoinQuote quote, BigInteger paid, CancellationToken cancellationToken)
+    /// <returns><c>true</c> if the mark was written; <c>false</c> if the write failed (caller skips
+    /// <see cref="IStablecoinQuoteStore.TryMarkCreditedAsync"/> so the next reconciliation pass retries).</returns>
+    private async Task<bool> MarkPartialCreditAsync(StablecoinQuote quote, BigInteger paid, CancellationToken cancellationToken)
     {
         var bps = quote.Asked > BigInteger.Zero ? (int)((paid * 10_000 + quote.Asked / 2) / quote.Asked) : 0;
         _logger.LogWarning(
@@ -1435,11 +1445,14 @@ public sealed class StablecoinPaymentService
             await _quotes
                 .MarkConversionSentAsync(quote.Id, StablecoinConversionAlert.PartialDuePrefix + bps.ToString(CultureInfo.InvariantCulture), cancellationToken)
                 .ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Store {StoreId}: could not mark the part-paid {Asset} credit for invoice {InvoiceId} for its alert",
+            _logger.LogWarning(ex, "Store {StoreId}: could not mark the part-paid {Asset} credit for invoice {InvoiceId} for its alert; "
+                + "CreditedAt not written, the next reconciliation pass retries",
                 quote.StoreId, quote.Asset, quote.InvoiceId);
+            return false;
         }
     }
 

@@ -612,6 +612,24 @@ public class SparkServiceEventWiringTests
         Assert.Equal(1, h.Ledger.All.Count(e => e.SdkPaymentId == "dep-idempotent-1"));
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task Consumer_loop_stops_cleanly_on_store_shutdown_without_logging_an_error()
+    {
+        // StartConsumer catches OperationCanceledException silently (teardown path, SparkService.cs:2841-2843);
+        // only an unexpected exception in the loop body reaches the outer LogError at :2847-2850.
+        // This test verifies the happy shutdown: the loop drains and exits without an error log.
+        using var h = await StartedAsync();
+        h.Invoices.Seed(Unpaid(StoreId, Hash));
+        Emit(h, StoreId, SparkEventKind.PaymentSucceeded, LightningLeg("shutdown-1", PaymentType.Receive, Hash));
+        await Eventually.True(() => h.Invoices.Records[Hash].Status is InvoiceRecordStatus.Paid,
+            "the event was not processed before shutdown");
+
+        h.Dispose(); // triggers ShutdownAsync -> _events.Writer.TryComplete() -> _consumerCts cancel
+
+        Assert.DoesNotContain("event consumer stopped", h.Log.AllText);
+        Assert.DoesNotContain("failed to process a Spark", h.Log.AllText);
+    }
+
     private static async Task WaitForStable<T>(Func<T> read)
     {
         var last = read();

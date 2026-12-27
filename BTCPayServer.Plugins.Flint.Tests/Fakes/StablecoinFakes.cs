@@ -113,11 +113,17 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         return Task.FromResult(true);
     }
 
+    /// <summary>When <c>true</c>, <see cref="TryMarkCreditedAsync"/> returns <c>false</c> without writing,
+    /// simulating a transient store failure.</summary>
+    public bool FailTryMarkCredited { get; set; }
+
     public Task<bool> TryMarkCreditedAsync(
         string quoteId,
         DateTimeOffset creditedAt,
         CancellationToken cancellationToken = default)
     {
+        if (FailTryMarkCredited)
+            return Task.FromResult(false);
         lock (_gate)
         {
             var quote = Quotes.FirstOrDefault(q => q.Id == quoteId);

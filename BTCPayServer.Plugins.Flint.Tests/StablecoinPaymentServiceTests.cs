@@ -1567,63 +1567,194 @@ public class StablecoinPaymentServiceTests
     #region Part-payment mark recovery (M1 fix)
 
     [Fact]
-    public async Task A_failed_part_payment_mark_is_recovered_on_the_next_reconciliation_pass()
+    public async Task Mark_fails_once_then_succeeds_single_payment_single_critical_alert()
     {
-        // The first credit pass writes CreditedAt but MarkConversionSentAsync fails (a transient error
-        // caught inside MarkPartialCreditAsync). On the next pass AddPaymentAsync returns AlreadyRecorded;
-        // the fix retries MarkPartialCreditAsync there so the alert mark is not lost forever.
-        //
-        // Scenario: delivery is 97% of the estimate (below the 99% slippage threshold), so CreditedBaseUnits
-        // returns a proportional credit and feeScalesWithShare = true. No time advance is needed; the payment
-        // settles within the quote's own life so the fork rule does not apply.
+        // Fails without fix (guard removed in 1eba744): CreditedAt is written on pass 1 regardless of
+        // the mark, so pass 2 short-circuits at CreditedAt != null and never retries the mark.
+        // Delivery at 97% of estimate -> feeScalesWithShare = true; no time advance so the fork rule
+        // (invoice open -> judgedAt = quote.ExpiresAt -> asked returned) does not apply.
         var setup = Create();
         var invoice = Invoice(setup);
         var shown = await QuoteOk(setup, "base");
         var sdkQuote = SdkQuoteFor(setup, shown);
-        // 97 % of expected -- below the 99 % MaxSlippageBps threshold, so feeScalesWithShare = true.
         var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
         var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
             sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
-            delivered: shortDelivery,
-            at: setup.Harness.Time.GetUtcNow());
+            delivered: shortDelivery, at: setup.Harness.Time.GetUtcNow());
 
-        // First pass: MarkConversionSentAsync fails; MarkPartialCreditAsync catches it internally and
-        // the credit still lands (CreditedAt is set), but LastSentStatus is not written.
+        // Pass 1: mark fails -- CreditedAt must stay null so the reconciler retries.
         setup.Quotes.FailMarkConversionSentWith = new InvalidOperationException("transient db error");
         Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
         Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Single(invoice.Payments);
 
-        // Second pass: MarkConversionSentAsync is restored; the AlreadyRecorded path retries the mark.
+        // Pass 2: mark succeeds -- CreditedAt written, alert mark written, no double payment.
         setup.Quotes.FailMarkConversionSentWith = null;
         Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.NotNull(setup.Quotes.Quotes.Single().CreditedAt);
         Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
-
-        // The credit is recorded exactly once on the invoice.
         Assert.Single(invoice.Payments);
     }
 
     [Fact]
-    public async Task A_recovered_part_payment_mark_at_already_recorded_does_not_re_credit_a_full_payment()
+    public async Task Mark_succeeds_but_TryMarkCredited_fails_payment_on_invoice_on_next_pass()
     {
-        // A payment that was credited in full (feeScalesWithShare = false) must not receive a PartialDue
-        // mark on a retry pass that returns AlreadyRecorded.
-        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
-        var setup = Create(time: time);
+        // Fails without fix (pre-M1, guard in place, no retry in AlreadyRecorded): pass 1 writes
+        // LastSentStatus but not CreditedAt; pass 2 enters CreditAsync -> AlreadyRecorded -> no mark
+        // retry -> CreditedAt never written, reconciler loops indefinitely.
+        var setup = Create();
         var invoice = Invoice(setup);
         var shown = await QuoteOk(setup, "base");
         var sdkQuote = SdkQuoteFor(setup, shown);
-        // Price does not move: the full deposit lands at par, feeScalesWithShare = false.
+        var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
         var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
             sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
-            delivered: sdkQuote.ExpectedReceivedAmount,
-            at: setup.Harness.Time.GetUtcNow());
+            delivered: shortDelivery, at: setup.Harness.Time.GetUtcNow());
+
+        // Pass 1: mark written, TryMarkCreditedAsync returns false (transient fail) -- CreditedAt stays null.
+        setup.Quotes.FailTryMarkCredited = true;
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Single(invoice.Payments);
+
+        // Pass 2: TryMarkCreditedAsync restored -- re-enters via CreditedAt=null guard, AlreadyRecorded,
+        // mark is a safe no-op (same value), CreditedAt written.
+        setup.Quotes.FailTryMarkCredited = false;
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.NotNull(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Single(invoice.Payments);
+    }
+
+    [Fact]
+    public async Task Full_payment_guard_prevents_PartialDue_mark_on_retry_passes()
+    {
+        // Fails without fix (guard removed): every pass re-enters CreditAsync -> AlreadyRecorded.
+        // If feeScalesWithShare were true on retry, MarkPartialCreditAsync would fire for a full payment.
+        // Guard short-circuits at CreditedAt != null, preventing any re-evaluation.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        // Full delivery at par -> feeScalesWithShare = false.
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount, at: setup.Harness.Time.GetUtcNow());
 
         Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.NotNull(setup.Quotes.Quotes.Single().CreditedAt);
         Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
 
-        // Retry (AlreadyRecorded): full payment must not be marked as partial.
+        // Three further passes (e.g., after a BTC price drop): guard returns AlreadyCredited,
+        // CreditAsync is never entered, LastSentStatus stays null.
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+            Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+            Assert.Single(invoice.Payments);
+        }
+    }
+
+    [Fact]
+    public async Task Partial_payment_with_alert_already_sent_does_not_re_mark_on_subsequent_passes()
+    {
+        // Fails without fix (guard removed): every pass re-enters CreditAsync -> AlreadyRecorded ->
+        // MarkPartialCreditAsync overwrites PartialSent with PartialDue, breaking the reporter's
+        // one-send-per-state contract.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: shortDelivery, at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        // Simulate the reporter having sent the partial alert (LastSentStatus advances to PartialSent).
+        setup.Quotes.Quotes.Single().LastSentStatus = StablecoinConversionAlert.PartialSentPrefix + "9700";
+
+        // Three reconciliation passes: guard returns AlreadyCredited, LastSentStatus must stay PartialSent.
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+            Assert.Equal(StablecoinConversionAlert.PartialSentPrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+            Assert.Single(invoice.Payments);
+        }
+    }
+
+    [Fact]
+    public async Task Credited_payment_does_not_re_enter_CreditAsync_on_further_passes()
+    {
+        // Does not fail for payment count (AddPaymentAsync is idempotent), but the guard prevents
+        // unnecessary work: without it, CreditAsync is entered and AddPaymentAsync is called each pass.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount, at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Single(invoice.Payments);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+            Assert.Single(invoice.Payments);
+        }
+    }
+
+    [Fact]
+    public async Task Mark_fails_past_uncredited_threshold_then_succeeds_accepted_false_alert_window()
+    {
+        // Documents the accepted false-alert window (M1 decision): when the mark fails persistently
+        // past UncreditedNoticeAfter, the reporter fires TypeUncredited (LastSentStatus = "Uncredited").
+        // Once the mark succeeds, MarkPartialCreditAsync overwrites Uncredited with PartialDue and
+        // CreditedAt is written. The TypeUncreditedClosed closing message is never sent -- the quote
+        // has left the Uncredited prefix. Consequence: the false alert stays open in the collector.
+        //
+        // Fails without fix (pre-M1, guard in place, no AlreadyRecorded retry): once LastSentStatus is
+        // set to Uncredited and CreditedAt stays null, the reconciler re-enters AlreadyRecorded each
+        // pass, the mark is never retried, and PartialDue is never written.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: shortDelivery, at: setup.Harness.Time.GetUtcNow());
+
+        // Passes while the mark is failing: payment lands on invoice, CreditedAt stays null.
+        setup.Quotes.FailMarkConversionSentWith = new InvalidOperationException("persistent failure");
+        // Pass 1 returns Credited (payment lands); subsequent returns AlreadyCredited (AlreadyRecorded,
+        // mark fails, CreditedAt not written).
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Single(invoice.Payments);
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+            Assert.Null(setup.Quotes.Quotes.Single().CreditedAt);
+            Assert.Single(invoice.Payments);
+        }
+
+        // UncreditedNoticeAfter (15 min) has elapsed: reporter fires TypeUncredited, writes "Uncredited".
+        setup.Quotes.Quotes.Single().LastSentStatus = StablecoinConversionAlert.UncreditedStatus;
+
+        // Mark is restored: MarkPartialCreditAsync overwrites Uncredited with PartialDue, CreditedAt written.
+        setup.Quotes.FailMarkConversionSentWith = null;
         Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
-        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.NotNull(setup.Quotes.Quotes.Single().CreditedAt);
+        Assert.Single(invoice.Payments);
+
+        // Further passes: CreditedAt != null -> guard returns AlreadyCredited, nothing changes.
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
         Assert.Single(invoice.Payments);
     }
 
