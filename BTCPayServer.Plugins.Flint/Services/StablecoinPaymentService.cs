@@ -884,9 +884,10 @@ public sealed class StablecoinPaymentService
             .ConfigureAwait(false);
         if (settled is not null)
         {
-            return settled.CreditedAt is null
-                ? await CreditAsync(settled, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false)
-                : StablecoinReceiveOutcome.AlreadyCredited;
+            // Always re-enter CreditAsync even when CreditedAt is set: AddPaymentAsync will return AlreadyRecorded
+            // (the invoice already carries the payment), and the AlreadyRecorded branch will retry
+            // MarkPartialCreditAsync if it was not recorded on the first pass (M1 fix).
+            return await CreditAsync(settled, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false);
         }
 
         // Re-evaluated every time rather than remembered as lost, so a verdict reached before the quote row was
@@ -927,9 +928,8 @@ public sealed class StablecoinPaymentService
                 return StablecoinReceiveOutcome.Unattributed;
             }
 
-            return winner.CreditedAt is null
-                ? await CreditAsync(winner, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false)
-                : StablecoinReceiveOutcome.AlreadyCredited;
+            // Same recovery as the settled-is-not-null path above: always enter CreditAsync.
+            return await CreditAsync(winner, payment.AmountSats * 1000L, cancellationToken).ConfigureAwait(false);
         }
 
         openQuotes.Remove(quote);
@@ -1307,6 +1307,11 @@ public sealed class StablecoinPaymentService
             case StablecoinCreditOutcome.AlreadyRecorded:
                 _firstValuation.TryRemove(quote.Id, out _);
                 await _quotes.TryMarkCreditedAsync(quote.Id, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+                // Recovery: if MarkPartialCreditAsync failed on the CreditedNow pass and was therefore not retried
+                // (AlreadyRecorded skips it normally), retry it here. MarkConversionSentAsync is an unconditional
+                // UPDATE so a repeated call with the same value is a safe no-op.
+                if (feeScalesWithShare)
+                    await MarkPartialCreditAsync(quote, paid, cancellationToken).ConfigureAwait(false);
                 return StablecoinReceiveOutcome.AlreadyCredited;
 
             default:

@@ -1564,6 +1564,69 @@ public class StablecoinPaymentServiceTests
         Assert.NotNull(entry.BtcPayInvoiceId);
     }
 
+    #region Part-payment mark recovery (M1 fix)
+
+    [Fact]
+    public async Task A_failed_part_payment_mark_is_recovered_on_the_next_reconciliation_pass()
+    {
+        // The first credit pass writes CreditedAt but MarkConversionSentAsync fails (a transient error
+        // caught inside MarkPartialCreditAsync). On the next pass AddPaymentAsync returns AlreadyRecorded;
+        // the fix retries MarkPartialCreditAsync there so the alert mark is not lost forever.
+        //
+        // Scenario: delivery is 97% of the estimate (below the 99% slippage threshold), so CreditedBaseUnits
+        // returns a proportional credit and feeScalesWithShare = true. No time advance is needed; the payment
+        // settles within the quote's own life so the fork rule does not apply.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        // 97 % of expected -- below the 99 % MaxSlippageBps threshold, so feeScalesWithShare = true.
+        var shortDelivery = (long)((decimal)sdkQuote.ExpectedReceivedAmount * 0.97m);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: shortDelivery,
+            at: setup.Harness.Time.GetUtcNow());
+
+        // First pass: MarkConversionSentAsync fails; MarkPartialCreditAsync catches it internally and
+        // the credit still lands (CreditedAt is set), but LastSentStatus is not written.
+        setup.Quotes.FailMarkConversionSentWith = new InvalidOperationException("transient db error");
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+
+        // Second pass: MarkConversionSentAsync is restored; the AlreadyRecorded path retries the mark.
+        setup.Quotes.FailMarkConversionSentWith = null;
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinConversionAlert.PartialDuePrefix + "9700", setup.Quotes.Quotes.Single().LastSentStatus);
+
+        // The credit is recorded exactly once on the invoice.
+        Assert.Single(invoice.Payments);
+    }
+
+    [Fact]
+    public async Task A_recovered_part_payment_mark_at_already_recorded_does_not_re_credit_a_full_payment()
+    {
+        // A payment that was credited in full (feeScalesWithShare = false) must not receive a PartialDue
+        // mark on a retry pass that returns AlreadyRecorded.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        // Price does not move: the full deposit lands at par, feeScalesWithShare = false.
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+
+        // Retry (AlreadyRecorded): full payment must not be marked as partial.
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Null(setup.Quotes.Quotes.Single().LastSentStatus);
+        Assert.Single(invoice.Payments);
+    }
+
     #endregion
 
     #region The store's switch
@@ -1582,6 +1645,8 @@ public class StablecoinPaymentServiceTests
         Assert.False(await regtest.Service.IsEnabledAsync(StoreId, Ct));
         Assert.True(await regtest.Service.SetEnabledAsync(StoreId, false, Ct));
     }
+
+    #endregion
 
     #endregion
 }

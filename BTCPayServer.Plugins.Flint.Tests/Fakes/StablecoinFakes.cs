@@ -146,8 +146,13 @@ public sealed class InMemoryStablecoinQuoteStore : IStablecoinQuoteStore
         }
     }
 
+    /// <summary>When set, <see cref="MarkConversionSentAsync"/> throws this instead of writing.</summary>
+    public Exception? FailMarkConversionSentWith { get; set; }
+
     public Task MarkConversionSentAsync(string quoteId, string status, CancellationToken cancellationToken = default)
     {
+        if (FailMarkConversionSentWith is not null)
+            throw FailMarkConversionSentWith;
         lock (_gate)
         {
             var quote = Quotes.FirstOrDefault(q => q.Id == quoteId);
