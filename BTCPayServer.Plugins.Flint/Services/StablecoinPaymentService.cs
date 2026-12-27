@@ -1440,6 +1440,10 @@ public sealed class StablecoinPaymentService
             "Store {StoreId}: the {Asset} payment for invoice {InvoiceId} was valued at {Percent:0.00}% of its ask and "
             + "recorded as a part-payment; the order will not complete on its own",
             quote.StoreId, quote.Asset, quote.InvoiceId, bps / 100m);
+        // Don't overwrite PartialSent (alert already delivered) back to PartialDue: the reporter queries
+        // by PartialDue prefix to find alerts still to send; overwriting would re-queue a duplicate.
+        if (quote.LastSentStatus?.StartsWith(StablecoinConversionAlert.PartialSentPrefix, StringComparison.Ordinal) == true)
+            return true;
         try
         {
             await _quotes
